@@ -149,7 +149,11 @@ async function withTemporaryHighlight(
 }
 
 async function waitForPageReady(page: Page): Promise<void> {
-  await page.waitForLoadState("networkidle", { timeout: 2500 }).catch(() => {});
+  await page
+    .waitForLoadState("networkidle", {
+      timeout: isReadOnlyServerless() ? 1200 : 2500,
+    })
+    .catch(() => {});
   await page
     .evaluate(async () => {
       if (document.fonts?.ready) {
@@ -205,6 +209,7 @@ export async function runAgenticSession(
     : `video-${sessionKey}.webm`;
   const finalVideoPath = path.join(videoDir, finalVideoName);
 
+  const sessionStartMs = Date.now();
   try {
     const tLaunch = Date.now();
     options.onProgress?.("Launching browser session...");
@@ -243,7 +248,7 @@ export async function runAgenticSession(
     options.onProgress?.("Navigating to target website...");
     await page.goto(parsedUrl.toString(), {
       waitUntil: "domcontentloaded",
-      timeout: 25000,
+      timeout: useCdpScreencast ? 12000 : 25000,
     });
     await waitForPageReady(page);
     const pageLoadMs = Date.now() - tLoad;
@@ -320,14 +325,18 @@ export async function runAgenticSession(
     }
 
     const startTime = Date.now();
+    const budgetRemaining = () =>
+      useCdpScreencast
+        ? Math.max(0, 42_000 - (Date.now() - sessionStartMs))
+        : MAX_EXECUTION_MS - (Date.now() - startTime);
     let consecutiveFailures = 0;
 
     for (const rawAction of plannedActions) {
       if (isJobCancelled(options.jobId)) {
         throw new Error("Demonstration cancelled by user.");
       }
-      if (Date.now() - startTime > MAX_EXECUTION_MS) {
-        console.warn("[Agent] Execution timeout reached; finalizing recording.");
+      if (budgetRemaining() <= 0) {
+        console.warn("[Agent] Execution budget reached; finalizing recording.");
         break;
       }
       if (rawAction.action === "done") break;
@@ -337,8 +346,9 @@ export async function runAgenticSession(
       if (typeof action.targetStartTime === "number" && action.targetStartTime > 0) {
         const targetMs = Math.min(action.targetStartTime * 1000, MAX_EXECUTION_MS - 2000);
         const elapsedMs = Date.now() - startTime;
-        if (targetMs > elapsedMs) {
-          await page.waitForTimeout(targetMs - elapsedMs);
+        const maxWait = Math.max(0, Math.min(targetMs - elapsedMs, budgetRemaining() - 2000));
+        if (maxWait > 0) {
+          await page.waitForTimeout(maxWait);
         }
       }
 
@@ -565,7 +575,10 @@ export async function runAgenticSession(
     const minEndMs = options.targetTotalDuration
       ? Math.min(options.targetTotalDuration * 1000 + 300, MAX_EXECUTION_MS)
       : 0;
-    const remainingMs = Math.max(1000, minEndMs - elapsedTotal);
+    const remainingMs = Math.min(
+      Math.max(500, minEndMs - elapsedTotal),
+      Math.max(500, budgetRemaining())
+    );
     await page.waitForTimeout(remainingMs);
     const automationMs = Date.now() - startTime;
 
