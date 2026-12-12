@@ -4,7 +4,7 @@ import { createJob, createJobStateToken, setJobStatus, updateJob } from "@/lib/j
 import { analyzeFunctionalityReport } from "@/lib/report-analyzer";
 import { checkRateLimit, validatePublicUrl } from "@/lib/security";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function POST(req: NextRequest) {
   const clientIp = req.headers.get("x-forwarded-for") || "local";

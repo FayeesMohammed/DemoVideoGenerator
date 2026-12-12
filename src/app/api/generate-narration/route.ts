@@ -5,7 +5,7 @@ import { NarrationProvider } from "@/lib/narration-types";
 import { checkRateLimit } from "@/lib/security";
 import { parseTimestampedScript } from "@/lib/speech-script-parser";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function POST(req: NextRequest) {
   const clientIp = req.headers.get("x-forwarded-for") || "local";

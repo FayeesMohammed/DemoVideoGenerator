@@ -39,7 +39,7 @@ import {
 } from "@/lib/speech-sync-manager";
 import { muxNarrationAudio } from "@/lib/video-refiner-v2";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 async function synthesizeAndMergeAudio(params: {
   jobId: string;

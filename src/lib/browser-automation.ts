@@ -19,7 +19,7 @@ import {
 } from "./security";
 
 const execFileAsync = promisify(execFile);
-const MAX_EXECUTION_MS = isReadOnlyServerless() ? 36_000 : 120_000;
+const MAX_EXECUTION_MS = 120_000;
 
 export async function capturePageState(page: Page): Promise<string> {
   return await page.evaluate(() => {
@@ -327,7 +327,7 @@ export async function runAgenticSession(
     const startTime = Date.now();
     const budgetRemaining = () =>
       useCdpScreencast
-        ? Math.max(0, 42_000 - (Date.now() - sessionStartMs))
+        ? Math.max(0, 120_000 - (Date.now() - sessionStartMs))
         : MAX_EXECUTION_MS - (Date.now() - startTime);
     let consecutiveFailures = 0;
 
