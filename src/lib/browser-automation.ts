@@ -635,12 +635,14 @@ export async function runAgenticSession(
     }
 
     const elapsedTotal = Date.now() - startTime;
+    const isScriptMode = !options.demoPlan && !options.speechSegments?.length;
+    const postActionHoldMs = isScriptMode ? 2000 : 500;
     const minEndMs = options.targetTotalDuration
       ? Math.min(options.targetTotalDuration * 1000 + 300, MAX_EXECUTION_MS)
       : 0;
     const remainingMs = Math.min(
-      Math.max(500, minEndMs - elapsedTotal),
-      Math.max(500, budgetRemaining())
+      Math.max(postActionHoldMs, minEndMs - elapsedTotal),
+      Math.max(postActionHoldMs, budgetRemaining())
     );
     await page.waitForTimeout(remainingMs);
     const automationMs = Date.now() - startTime;
