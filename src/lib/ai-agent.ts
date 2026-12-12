@@ -57,6 +57,15 @@ export async function callGeminiJson<T>(prompt: string): Promise<T> {
       const err = error instanceof Error ? error : new Error(String(error));
       lastError = err;
 
+      if (
+        err.message.includes("ACCESS_TOKEN_TYPE_UNSUPPORTED") ||
+        err.message.includes("API key not valid")
+      ) {
+        throw new Error(
+          "GEMINI_API_KEY was rejected by the Gemini API (invalid or unsupported token type). Please update GEMINI_API_KEY with a valid Google AI Studio API key."
+        );
+      }
+
       if (err.message.includes("429") || err.message.includes("Too Many Requests")) {
         console.log(
           `[AI Agent] Rate limit hit for ${modelName}. Falling back immediately...`
@@ -123,14 +132,9 @@ Available Actions:
 - { "action": "done", "description": "Finish demonstration" }
 `;
 
-  try {
-    const raw = await callGeminiJson<unknown>(prompt);
-    const arr = normalizeActionArray(raw);
-    return await validateBrowserActions(arr);
-  } catch (error) {
-    console.error("[AI Agent] generateScriptActions failed:", error);
-    return [];
-  }
+  const raw = await callGeminiJson<unknown>(prompt);
+  const arr = normalizeActionArray(raw);
+  return await validateBrowserActions(arr);
 }
 
 /**
@@ -177,14 +181,9 @@ Example:
 ]
 `;
 
-  try {
-    const raw = await callGeminiJson<unknown>(prompt);
-    const arr = normalizeActionArray(raw);
-    return await validateBrowserActions(arr);
-  } catch (error) {
-    console.error("[AI Agent] generateSpeechSyncActions failed:", error);
-    return [];
-  }
+  const raw = await callGeminiJson<unknown>(prompt);
+  const arr = normalizeActionArray(raw);
+  return await validateBrowserActions(arr);
 }
 
 /**
