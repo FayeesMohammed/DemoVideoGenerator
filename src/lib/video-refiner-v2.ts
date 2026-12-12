@@ -91,22 +91,21 @@ function computeRestrainedZoomGain(bounds?: {
  * and transitions smoothly between focused interactive elements.
  */
 function buildFocusWindows(actions: BrowserAction[]): FocusWindow[] {
-  const ZOOM_ELIGIBLE = new Set(["click", "select", "type", "hover"]);
   const raw = actions
     .filter((a) => {
-      if (a.success === false || !ZOOM_ELIGIBLE.has(a.action)) return false;
+      if (a.success === false || a.action !== "click") return false;
       if (!a.coordinates || typeof a.timestamp !== "number" || !Number.isFinite(a.timestamp)) {
         return false;
       }
       if (a.elementBounds) {
         if (a.elementBounds.width < 10 || a.elementBounds.height < 10) return false;
-        if (a.elementBounds.width > 1100 && a.elementBounds.height > 580) return false;
+        if (a.elementBounds.width > 520 || a.elementBounds.height > 220) return false;
       }
       return true;
     })
     .map((a) => {
-      const start = Math.max(0, (a.timestamp! - 450) / 1000);
-      const end = (a.timestamp! + 1650) / 1000;
+      const start = Math.max(0, (a.timestamp! - 250) / 1000);
+      const end = (a.timestamp! + 1150) / 1000;
       return {
         start,
         end,
@@ -218,7 +217,7 @@ export async function editAndPolishVideo(
 
   let filterComplex: string;
   if (windows.length > 0) {
-    const ramp = 0.4;
+    const ramp = 0.3;
     const zTerms: string[] = [];
     const xTerms: string[] = [];
     const yTerms: string[] = [];
