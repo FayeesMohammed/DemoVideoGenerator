@@ -456,24 +456,59 @@ export async function runAgenticSession(
           }
 
           case "scroll": {
-            if (action.value === "bottom") {
-              await page.evaluate(() =>
-                window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" })
-              );
-            } else if (action.value === "top") {
-              await page.evaluate(() =>
-                window.scrollTo({ top: 0, behavior: "smooth" })
-              );
-            } else if (action.value === "up") {
-              await page.evaluate(() =>
-                window.scrollBy({ top: -480, behavior: "smooth" })
-              );
-            } else {
-              await page.evaluate(() =>
-                window.scrollBy({ top: 480, behavior: "smooth" })
-              );
+            if (action.selector) {
+              const targetEl = await resolveLocator(
+                page,
+                action.selector,
+                action.description
+              ).catch(() => null);
+              if (targetEl) {
+                await targetEl.evaluate((node: Element) => {
+                  node.scrollIntoView({ behavior: "smooth", block: "start" });
+                });
+                await page.waitForTimeout(650);
+                break;
+              }
             }
-            await page.waitForTimeout(450);
+
+            const direction = (action.value || "down").toLowerCase();
+            await page.evaluate((dir) => {
+              const step = Math.max(400, Math.round(window.innerHeight * 0.85));
+              const canScrollWindow =
+                document.documentElement.scrollHeight > window.innerHeight + 20 ||
+                document.body.scrollHeight > window.innerHeight + 20;
+
+              let container: HTMLElement | null = null;
+              if (!canScrollWindow) {
+                const candidates = Array.from(
+                  document.querySelectorAll<HTMLElement>("main, [role='main'], div, section")
+                );
+                container =
+                  candidates.find((el) => {
+                    const style = window.getComputedStyle(el);
+                    return (
+                      (style.overflowY === "auto" || style.overflowY === "scroll") &&
+                      el.scrollHeight > el.clientHeight + 20
+                    );
+                  }) || null;
+              }
+
+              const target: Window | HTMLElement = container || window;
+              const maxScroll = container
+                ? container.scrollHeight
+                : Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
+
+              if (dir === "bottom") {
+                target.scrollTo({ top: maxScroll, behavior: "smooth" });
+              } else if (dir === "top") {
+                target.scrollTo({ top: 0, behavior: "smooth" });
+              } else if (dir === "up") {
+                target.scrollBy({ top: -step, behavior: "smooth" });
+              } else {
+                target.scrollBy({ top: step, behavior: "smooth" });
+              }
+            }, direction);
+            await page.waitForTimeout(650);
             break;
           }
 
