@@ -8,6 +8,9 @@ const nextConfig: NextConfig = {
     "fluent-ffmpeg",
     "@sparticuz/chromium",
   ],
+  outputFileTracingIncludes: {
+    "/api/**": ["./node_modules/@sparticuz/chromium/bin/**"],
+  },
 };
 
 export default nextConfig;
