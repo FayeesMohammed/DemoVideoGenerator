@@ -5,10 +5,12 @@ import { validateBrowserActions } from "./security";
 export type { BrowserAction };
 
 const MODELS_TO_TRY = [
+  "gemini-3.5-flash-lite",
   "gemini-2.5-flash-lite",
   "gemini-flash-latest",
-  "gemini-3.5-flash-lite",
 ];
+
+const PER_MODEL_TIMEOUT_MS = 18_000;
 
 function getGenAI(): GoogleGenerativeAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -33,7 +35,15 @@ export async function callGeminiJson<T>(prompt: string): Promise<T> {
         generationConfig: { responseMimeType: "application/json" },
       });
 
-      const result = await model.generateContent(prompt);
+      const result = await Promise.race([
+        model.generateContent(prompt),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error(`Model ${modelName} timed out after ${PER_MODEL_TIMEOUT_MS}ms`)),
+            PER_MODEL_TIMEOUT_MS
+          )
+        ),
+      ]);
       const text = result.response.text().trim();
 
       // Extract JSON array or object cleanly
@@ -49,9 +59,8 @@ export async function callGeminiJson<T>(prompt: string): Promise<T> {
 
       if (err.message.includes("429") || err.message.includes("Too Many Requests")) {
         console.log(
-          `[AI Agent] Rate limit hit for ${modelName}. Waiting 1.5s before trying next model...`
+          `[AI Agent] Rate limit hit for ${modelName}. Falling back immediately...`
         );
-        await new Promise((res) => setTimeout(res, 1500));
       }
     }
   }
