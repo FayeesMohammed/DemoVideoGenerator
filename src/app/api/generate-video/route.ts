@@ -37,9 +37,36 @@ import {
   prepareSynchronizedDemoPlan,
   reconcileNarrationWithExecution,
 } from "@/lib/speech-sync-manager";
-import { muxNarrationAudio } from "@/lib/video-refiner-v2";
+import {
+  DEFAULT_TRIM_START_SECONDS,
+  editAndPolishVideo,
+  muxNarrationAudio,
+} from "@/lib/video-refiner-v2";
 
 export const maxDuration = 300;
+
+/**
+ * Adjusts narration segment timestamps after trimming the opening seconds of
+ * the raw recording while preserving all narration segments and order.
+ */
+function shiftSpeechSegmentsForTrim(
+  segments: SpeechSegment[],
+  trimOffsetSeconds: number
+): SpeechSegment[] {
+  if (!trimOffsetSeconds || trimOffsetSeconds <= 0) return segments;
+  let cursor = 0;
+  return segments.map((seg) => {
+    const originalDur = Math.max(1.5, seg.endTime - seg.startTime);
+    const shiftedStart = Math.max(cursor, seg.startTime - trimOffsetSeconds);
+    const shiftedEnd = Math.max(shiftedStart + originalDur, seg.endTime - trimOffsetSeconds);
+    cursor = shiftedEnd;
+    return {
+      ...seg,
+      startTime: Number(shiftedStart.toFixed(2)),
+      endTime: Number(shiftedEnd.toFixed(2)),
+    };
+  });
+}
 
 async function synthesizeAndMergeAudio(params: {
   jobId: string;
@@ -211,15 +238,6 @@ export async function POST(req: NextRequest) {
         ...validSegments.map((s) => s.endTime),
         5
       );
-      const formattedScript =
-        rawScript?.trim() ||
-        validSegments
-          .map(
-            (s) =>
-              `${formatSecondsLabel(s.startTime)} - ${formatSecondsLabel(s.endTime)}\n${s.text}`
-          )
-          .join("\n\n");
-
       setJobStatus(
         activeJobId,
         "executing_actions",
@@ -241,11 +259,31 @@ export async function POST(req: NextRequest) {
         throw new Error("Failed to record browser video.");
       }
 
+      setJobStatus(
+        activeJobId,
+        "recording_video",
+        "Trimming opening and polishing video effects..."
+      );
+      const edited = await editAndPolishVideo(result.videoUrl, result.actionsTaken, {
+        trimStartSeconds: DEFAULT_TRIM_START_SECONDS,
+        outputPrefix: "polished-speech",
+      });
+      const syncedSegments = shiftSpeechSegmentsForTrim(
+        validSegments,
+        edited.trimOffsetSeconds
+      );
+      const syncedScript = syncedSegments
+        .map(
+          (seg) =>
+            `${formatSecondsLabel(seg.startTime)} - ${formatSecondsLabel(seg.endTime)}\n${seg.text}`
+        )
+        .join("\n\n");
+
       const narratedVideoUrl = await synthesizeAndMergeAudio({
         jobId: activeJobId,
-        videoUrl: result.videoUrl,
-        segments: validSegments,
-        scriptText: formattedScript,
+        videoUrl: edited.videoUrl,
+        segments: syncedSegments,
+        scriptText: syncedScript,
         voice: selectedVoice,
         speakingSpeed: selectedSpeed,
         ttsProvider: selectedProvider,
@@ -255,7 +293,7 @@ export async function POST(req: NextRequest) {
 
       updateJob(activeJobId, {
         rawVideoUrl: narratedVideoUrl,
-        actionsTaken: result.actionsTaken,
+        actionsTaken: edited.adjustedActions,
         status: "completed",
         statusMessage: "Narrated video ready.",
         completedAt: Date.now(),
@@ -265,8 +303,8 @@ export async function POST(req: NextRequest) {
         success: true,
         jobId: activeJobId,
         videoUrl: narratedVideoUrl,
-        actions: result.actionsTaken,
-        segments: validSegments,
+        actions: edited.adjustedActions,
+        segments: syncedSegments,
       });
     }
 
@@ -400,18 +438,42 @@ export async function POST(req: NextRequest) {
         result.actionsTaken
       );
 
-      updateJob(activeJobId, {
-        generatedSpeechScript: reconciled.scriptText,
+      setJobStatus(
+        activeJobId,
+        "recording_video",
+        "Trimming opening and polishing video effects..."
+      );
+      const edited = await editAndPolishVideo(result.videoUrl, result.actionsTaken, {
+        trimStartSeconds: DEFAULT_TRIM_START_SECONDS,
+        outputPrefix: "polished-report",
       });
 
-      let finalVideoUrl = result.videoUrl;
+      const syncedSegments = shiftSpeechSegmentsForTrim(
+        reconciled.speechSegments,
+        edited.trimOffsetSeconds
+      );
+      const syncedScriptText =
+        edited.trimOffsetSeconds > 0
+          ? syncedSegments
+              .map(
+                (seg) =>
+                  `${formatSecondsLabel(seg.startTime)} - ${formatSecondsLabel(seg.endTime)}\n${seg.text}`
+              )
+              .join("\n\n")
+          : reconciled.scriptText;
+
+      updateJob(activeJobId, {
+        generatedSpeechScript: syncedScriptText,
+      });
+
+      let finalVideoUrl = edited.videoUrl;
 
       if (includeAudio === false) {
         // Switch OFF: skip TTS synthesis & audio merging, return silent video + generated speech script
         updateJob(activeJobId, {
           rawVideoUrl: finalVideoUrl,
-          actionsTaken: result.actionsTaken,
-          generatedSpeechScript: reconciled.scriptText,
+          actionsTaken: edited.adjustedActions,
+          generatedSpeechScript: syncedScriptText,
           status: "completed",
           statusMessage: "Completed (silent video + speech script generated).",
           completedAt: Date.now(),
@@ -421,17 +483,17 @@ export async function POST(req: NextRequest) {
           success: true,
           jobId: activeJobId,
           videoUrl: finalVideoUrl,
-          actions: result.actionsTaken,
+          actions: edited.adjustedActions,
           demoPlan: synchronizedPlan,
-          generatedSpeechScript: reconciled.scriptText,
+          generatedSpeechScript: syncedScriptText,
         });
       }
 
       finalVideoUrl = await synthesizeAndMergeAudio({
         jobId: activeJobId,
-        videoUrl: result.videoUrl,
-        segments: reconciled.speechSegments,
-        scriptText: reconciled.scriptText,
+        videoUrl: edited.videoUrl,
+        segments: syncedSegments,
+        scriptText: syncedScriptText,
         voice: selectedVoice,
         speakingSpeed: selectedSpeed,
         ttsProvider: selectedProvider,
@@ -441,8 +503,8 @@ export async function POST(req: NextRequest) {
 
       updateJob(activeJobId, {
         rawVideoUrl: finalVideoUrl,
-        actionsTaken: result.actionsTaken,
-        generatedSpeechScript: reconciled.scriptText,
+        actionsTaken: edited.adjustedActions,
+        generatedSpeechScript: syncedScriptText,
         status: "completed",
         statusMessage: "Completed.",
         completedAt: Date.now(),
@@ -452,9 +514,9 @@ export async function POST(req: NextRequest) {
         success: true,
         jobId: activeJobId,
         videoUrl: finalVideoUrl,
-        actions: result.actionsTaken,
+        actions: edited.adjustedActions,
         demoPlan: synchronizedPlan,
-        generatedSpeechScript: reconciled.scriptText,
+        generatedSpeechScript: syncedScriptText,
       });
     }
 
@@ -491,15 +553,25 @@ export async function POST(req: NextRequest) {
       throw new Error("Failed to record video or session failed.");
     }
 
+    setJobStatus(
+      activeJobId,
+      "recording_video",
+      "Trimming opening and polishing video effects..."
+    );
+    const edited = await editAndPolishVideo(result.videoUrl, result.actionsTaken, {
+      trimStartSeconds: DEFAULT_TRIM_START_SECONDS,
+      outputPrefix: "polished-script",
+    });
+
     const demoPlan = await generateDemoPlan([], [], "script", {
       targetUrl: parsedUrl.toString(),
-      scriptActions: result.actionsTaken,
+      scriptActions: edited.adjustedActions,
     });
 
     updateJob(activeJobId, {
       demoPlan,
-      rawVideoUrl: result.videoUrl,
-      actionsTaken: result.actionsTaken,
+      rawVideoUrl: edited.videoUrl,
+      actionsTaken: edited.adjustedActions,
       status: "completed",
       statusMessage: "Video ready.",
       completedAt: Date.now(),
@@ -508,8 +580,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       jobId: activeJobId,
-      videoUrl: result.videoUrl,
-      actions: result.actionsTaken,
+      videoUrl: edited.videoUrl,
+      actions: edited.adjustedActions,
       demoPlan,
     });
   } catch (error: unknown) {

@@ -29,6 +29,7 @@ export interface BrowserAction {
   timestamp?: number;
   duration?: number;
   coordinates?: { x: number; y: number };
+  elementBounds?: { x: number; y: number; width: number; height: number };
   expectedOutcome?: string;
   functionalityId?: string;
   segmentId?: string;

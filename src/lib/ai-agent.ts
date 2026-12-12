@@ -5,9 +5,9 @@ import { validateBrowserActions } from "./security";
 export type { BrowserAction };
 
 const MODELS_TO_TRY = [
-  "gemini-2.5-flash-lite",
-  "gemini-2.5-flash",
+  "gemini-3.5-flash-lite",
   "gemini-flash-latest",
+  "gemini-2.5-flash-lite",
 ];
 
 const PER_MODEL_TIMEOUT_MS = 45_000;

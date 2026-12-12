@@ -148,6 +148,48 @@ async function withTemporaryHighlight(
   }
 }
 
+/**
+ * Renders a subtle, restrained circular ripple at (x, y) on click,
+ * automatically cleaning up the DOM element after the animation completes.
+ */
+async function showClickRipple(page: Page, x: number, y: number): Promise<void> {
+  await page
+    .evaluate(
+      ({ cx, cy }) => {
+        const id = "autodemo-click-ripple-style";
+        if (!document.getElementById(id)) {
+          const style = document.createElement("style");
+          style.id = id;
+          style.textContent = `
+            @keyframes autodemoRipple {
+              0% { transform: translate(-50%, -50%) scale(0.45); opacity: 0.75; }
+              100% { transform: translate(-50%, -50%) scale(1.6); opacity: 0; }
+            }
+          `;
+          document.head.appendChild(style);
+        }
+        const ring = document.createElement("div");
+        ring.style.cssText = `
+          position: fixed;
+          left: ${cx}px;
+          top: ${cy}px;
+          width: 30px;
+          height: 30px;
+          border-radius: 9999px;
+          border: 2px solid rgba(233, 149, 36, 0.85);
+          background: rgba(255, 209, 102, 0.18);
+          pointer-events: none;
+          z-index: 2147483647;
+          animation: autodemoRipple 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        `;
+        document.body.appendChild(ring);
+        setTimeout(() => ring.remove(), 460);
+      },
+      { cx: Math.round(x), cy: Math.round(y) }
+    )
+    .catch(() => {});
+}
+
 async function waitForPageReady(page: Page): Promise<void> {
   await page
     .waitForLoadState("networkidle", {
@@ -377,11 +419,20 @@ export async function runAgenticSession(
                 x: box.x + box.width / 2,
                 y: box.y + box.height / 2,
               };
+              action.elementBounds = {
+                x: Math.round(box.x),
+                y: Math.round(box.y),
+                width: Math.round(box.width),
+                height: Math.round(box.height),
+              };
             }
             const activePage = page;
             const urlBefore = activePage.url();
             await withTemporaryHighlight(el, "rgba(233, 149, 36, 0.85)", async () => {
               await activePage.waitForTimeout(180);
+              if (action.coordinates) {
+                await showClickRipple(activePage, action.coordinates.x, action.coordinates.y);
+              }
               await el.click({ timeout: 5000 });
             });
             if (page.url() !== urlBefore) {
@@ -404,6 +455,12 @@ export async function runAgenticSession(
               action.coordinates = {
                 x: box.x + box.width / 2,
                 y: box.y + box.height / 2,
+              };
+              action.elementBounds = {
+                x: Math.round(box.x),
+                y: Math.round(box.y),
+                width: Math.round(box.width),
+                height: Math.round(box.height),
               };
             }
             await withTemporaryHighlight(el, "rgba(245, 166, 35, 0.85)", async () => {
@@ -428,6 +485,12 @@ export async function runAgenticSession(
               action.coordinates = {
                 x: box.x + box.width / 2,
                 y: box.y + box.height / 2,
+              };
+              action.elementBounds = {
+                x: Math.round(box.x),
+                y: Math.round(box.y),
+                width: Math.round(box.width),
+                height: Math.round(box.height),
               };
             }
             await el.hover({ timeout: 4000 });
