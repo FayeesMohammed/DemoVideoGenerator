@@ -34,6 +34,44 @@ import {
 } from "@/lib/narration-types";
 import { buildGeneratedSpeechScript } from "@/lib/speech-script-parser";
 
+/**
+ * Safely parses an API Response as JSON, surfacing readable errors if the
+ * server/gateway returns plain-text or HTML (e.g., Vercel 500/504 timeouts or
+ * payload-limit errors).
+ */
+async function parseApiJson<T extends { error?: string }>(
+  response: Response,
+  fallbackError: string
+): Promise<T> {
+  const rawText = await response.text();
+  if (!rawText) {
+    if (!response.ok) {
+      throw new Error(`${fallbackError} (HTTP ${response.status})`);
+    }
+    return {} as T;
+  }
+
+  let parsed: T | null = null;
+  try {
+    parsed = JSON.parse(rawText) as T;
+  } catch {
+    const snippet = rawText.replace(/\s+/g, " ").trim().slice(0, 140);
+    if (response.status === 504 || /timeout/i.test(snippet)) {
+      throw new Error(
+        `Request timed out on the server (HTTP ${response.status}). Try a shorter script or fewer actions.`
+      );
+    }
+    throw new Error(
+      `${fallbackError} (HTTP ${response.status}): ${snippet || "Invalid server response"}`
+    );
+  }
+
+  if (!response.ok) {
+    throw new Error(parsed?.error || `${fallbackError} (HTTP ${response.status})`);
+  }
+  return parsed;
+}
+
 const SCRIPT_EXAMPLE = `1. Open the homepage.
 2. Show the navigation menu.
 3. Navigate to the products section.
@@ -310,10 +348,8 @@ export default function Home() {
         }),
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Video generation failed.");
-      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data = await parseApiJson<any>(response, "Video generation failed.");
 
       setVideoUrl(data.videoUrl);
       setActions(data.actions || []);
@@ -359,10 +395,8 @@ export default function Home() {
         }),
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Something went wrong");
-      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data = await parseApiJson<any>(response, "Something went wrong");
 
       if (data.jobId) setJobId(data.jobId);
       if (data.demoPlan) setDemoPlan(data.demoPlan);
@@ -407,10 +441,8 @@ export default function Home() {
         }),
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Report analysis failed.");
-      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data = await parseApiJson<any>(response, "Report analysis failed.");
 
       setJobId(data.jobId);
       if (data.jobStateToken) setJobStateToken(data.jobStateToken);
@@ -470,10 +502,8 @@ export default function Home() {
         }),
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Speech script generation failed.");
-      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data = await parseApiJson<any>(response, "Speech script generation failed.");
 
       if (data.jobId) setJobId(data.jobId);
       setVideoUrl(data.videoUrl);
@@ -528,10 +558,8 @@ export default function Home() {
         }),
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to process confirmation decision.");
-      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data = await parseApiJson<any>(response, "Failed to process confirmation decision.");
 
       setShowMissingFunctionalityDialog(false);
 
@@ -575,8 +603,8 @@ export default function Home() {
         body: JSON.stringify({ videoUrl, actions, jobId }),
       });
 
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Refinement failed");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data = await parseApiJson<any>(response, "Refinement failed");
 
       setVideoUrl(data.videoUrl);
       setActions([]);
@@ -655,10 +683,8 @@ export default function Home() {
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to start narration job.");
-      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const data = await parseApiJson<any>(res, "Failed to start narration job.");
 
       const rJobId = data.remoteJobId as string;
       setRemoteNarrationJobId(rJobId);
@@ -669,10 +695,8 @@ export default function Home() {
           const stRes = await fetch(
             `/api/narration-status/${encodeURIComponent(rJobId)}`
           );
-          const stData = await stRes.json();
-          if (!stRes.ok) {
-            throw new Error(stData.error || "Status check failed.");
-          }
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const stData = await parseApiJson<any>(stRes, "Status check failed.");
 
           setNarrationProgress(stData.progress ?? 0);
           setNarrationStageMessage(stData.message || stData.stage);

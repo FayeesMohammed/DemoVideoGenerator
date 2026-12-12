@@ -212,14 +212,15 @@ export function toPublicVideoUrl(fileName: string): string {
 }
 
 /**
- * On Vercel serverless, returns a self-contained data: URL (when <= 4 MB) so
- * video playback, download, refinement, and narration never 404 across
+ * On Vercel serverless, returns a self-contained data: URL (when <= 3.1 MB raw,
+ * i.e. ~4.13 MB base64, safely under Vercel's 4.5 MB response payload limit)
+ * so video playback, download, refinement, and narration never 404 across
  * separate Lambda containers' /tmp directories.
  */
 export function toClientVideoUrl(filePath: string, fileName: string): string {
   if (isReadOnlyServerless() && fs.existsSync(filePath)) {
     const buf = fs.readFileSync(filePath);
-    if (buf.length <= 4 * 1024 * 1024) {
+    if (buf.length <= 3_250_000) {
       const mime = fileName.endsWith(".mp4") ? "video/mp4" : "video/webm";
       return `data:${mime};base64,${buf.toString("base64")}`;
     }
