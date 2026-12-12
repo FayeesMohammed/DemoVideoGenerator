@@ -18,7 +18,12 @@ import {
   startRemoteNarrationJob,
 } from "@/lib/narration-client";
 import { NarrationProvider } from "@/lib/narration-types";
-import { checkRateLimit, validatePublicUrl } from "@/lib/security";
+import {
+  checkRateLimit,
+  getVideoDir,
+  toPublicVideoUrl,
+  validatePublicUrl,
+} from "@/lib/security";
 import {
   parseSpeechScript,
   synthesizeSpeechSegments,
@@ -376,14 +381,9 @@ export async function POST(req: NextRequest) {
             );
             const buf = Buffer.from(await mediaResp.arrayBuffer());
             const localName = `narrated-report-${activeJobId}.mp4`;
-            const localPath = path.join(
-              process.cwd(),
-              "public",
-              "videos",
-              localName
-            );
+            const localPath = path.join(getVideoDir(), localName);
             fs.writeFileSync(localPath, buf);
-            finalVideoUrl = `/videos/${localName}`;
+            finalVideoUrl = toPublicVideoUrl(localName);
             break;
           }
           if (st.status === "failed" || st.status === "cancelled") {

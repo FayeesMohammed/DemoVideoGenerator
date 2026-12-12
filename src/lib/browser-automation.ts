@@ -6,20 +6,15 @@ import { BrowserAction, DemoPlan, SpeechSegment } from "./demo-types";
 import { isJobCancelled, markJobActionCompleted, updateJob } from "./job-manager";
 import {
   acquireBrowserSlot,
+  getVideoDir,
   isDestructiveOrFinancialLabel,
   releaseBrowserSlot,
+  toPublicVideoUrl,
   validateBrowserActions,
   validatePublicUrl,
 } from "./security";
 
-const VIDEO_DIR = path.join(process.cwd(), "public", "videos");
 const MAX_EXECUTION_MS = 120_000;
-
-function ensureVideoDir(): void {
-  if (!fs.existsSync(VIDEO_DIR)) {
-    fs.mkdirSync(VIDEO_DIR, { recursive: true });
-  }
-}
 
 export async function capturePageState(page: Page): Promise<string> {
   return await page.evaluate(() => {
@@ -149,11 +144,11 @@ export async function runAgenticSession(
     typeof instructionsOrOptions === "string" ? instructionsOrOptions : "";
 
   const parsedUrl = await validatePublicUrl(url);
-  ensureVideoDir();
+  const videoDir = getVideoDir();
   acquireBrowserSlot();
 
   const sessionKey = options.jobId || `ts-${Date.now()}`;
-  const jobTempDir = path.join(VIDEO_DIR, `tmp-${sessionKey}`);
+  const jobTempDir = path.join(videoDir, `tmp-${sessionKey}`);
   fs.mkdirSync(jobTempDir, { recursive: true });
 
   let browser: Browser | null = null;
@@ -161,7 +156,7 @@ export async function runAgenticSession(
   let page: Page | null = null;
   const actionsTaken: BrowserAction[] = [];
   const finalVideoName = `video-${sessionKey}.webm`;
-  const finalVideoPath = path.join(VIDEO_DIR, finalVideoName);
+  const finalVideoPath = path.join(videoDir, finalVideoName);
 
   try {
     options.onProgress?.("Launching browser session...");
@@ -458,5 +453,5 @@ export async function runAgenticSession(
     return { videoUrl: "", actionsTaken };
   }
 
-  return { videoUrl: `/videos/${finalVideoName}`, actionsTaken };
+  return { videoUrl: toPublicVideoUrl(finalVideoName), actionsTaken };
 }

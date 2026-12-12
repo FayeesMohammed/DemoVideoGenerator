@@ -1,5 +1,7 @@
 import dns from "dns/promises";
+import fs from "fs";
 import net from "net";
+import os from "os";
 import path from "path";
 import { BrowserAction, BrowserActionType } from "./demo-types";
 
@@ -186,11 +188,37 @@ export async function validateBrowserActions(
 }
 
 /**
- * Resolves a /videos/<filename> URL safely inside public/videos/.
+ * Returns a writable directory for generated videos.
+ * On read-only serverless platforms like Vercel (/var/task), uses os.tmpdir().
+ */
+export function isReadOnlyServerless(): boolean {
+  return Boolean(process.env.VERCEL) || process.cwd().startsWith("/var/task");
+}
+
+export function getVideoDir(): string {
+  const dir = isReadOnlyServerless()
+    ? path.join(os.tmpdir(), "autodemo-videos")
+    : path.resolve(process.cwd(), "public", "videos");
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+export function toPublicVideoUrl(fileName: string): string {
+  return isReadOnlyServerless()
+    ? `/api/videos/${encodeURIComponent(fileName)}`
+    : `/videos/${fileName}`;
+}
+
+/**
+ * Resolves a /videos/<filename> or /api/videos/<filename> URL safely inside getVideoDir().
  */
 export function resolveJobVideoPath(videoUrl: string): string {
-  const videoDir = path.resolve(process.cwd(), "public", "videos");
-  const stripped = videoUrl.replace(/^\/+videos\/+/, "");
+  const videoDir = getVideoDir();
+  const stripped = decodeURIComponent(
+    videoUrl.replace(/^\/+(?:api\/)?videos\/+/, "")
+  );
   if (!stripped || stripped.includes("..") || path.isAbsolute(stripped)) {
     throw new Error("Invalid video file path.");
   }

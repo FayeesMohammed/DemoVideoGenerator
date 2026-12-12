@@ -3,7 +3,7 @@ import fs from "fs";
 import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import { BrowserAction } from "./demo-types";
-import { resolveJobVideoPath } from "./security";
+import { getVideoDir, resolveJobVideoPath, toPublicVideoUrl } from "./security";
 
 const execFileAsync = promisify(execFile);
 
@@ -39,8 +39,6 @@ try {
   console.warn("FFmpeg binaries not found at module load");
 }
 
-const VIDEO_DIR = path.join(process.cwd(), "public", "videos");
-
 export async function refineVideo(
   videoUrl: string,
   actions: BrowserAction[]
@@ -55,6 +53,7 @@ export async function refineVideo(
     }
   }
 
+  const videoDir = getVideoDir();
   const inputPath = resolveJobVideoPath(videoUrl);
   if (!fs.existsSync(inputPath)) {
     throw new Error(`Video file not found: ${inputPath}`);
@@ -62,7 +61,7 @@ export async function refineVideo(
 
   const inputFileName = path.basename(inputPath);
   const outputFileName = `refined-${inputFileName.replace(/\.(webm|mp4)$/i, ".mp4")}`;
-  const outputPath = path.join(VIDEO_DIR, outputFileName);
+  const outputPath = path.join(videoDir, outputFileName);
 
   // Only zoom into verified, successful actions with coordinates & timestamps
   const zoomableActions = (actions || []).filter(
@@ -100,7 +99,7 @@ export async function refineVideo(
       : `[0:v]scale=1280:720,fps=30[vout]`;
 
   const scriptFileName = `filter-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`;
-  const scriptPath = path.join(VIDEO_DIR, scriptFileName);
+  const scriptPath = path.join(videoDir, scriptFileName);
   fs.writeFileSync(scriptPath, filterComplex, "utf8");
 
   return new Promise((resolve, reject) => {
@@ -128,7 +127,7 @@ export async function refineVideo(
     ];
 
     const proc = spawn(ffmpegPath, args, {
-      cwd: VIDEO_DIR,
+      cwd: videoDir,
       stdio: "pipe",
     });
 
@@ -154,7 +153,7 @@ export async function refineVideo(
       }
 
       if (code === 0 && fs.existsSync(outputPath)) {
-        resolve(`/videos/${outputFileName}`);
+        resolve(toPublicVideoUrl(outputFileName));
       } else {
         console.error("[Refine] FFmpeg failed:", errorLog.slice(-1000));
         reject(new Error(`Video refinement failed (FFmpeg exit code ${code})`));
@@ -176,6 +175,7 @@ export async function muxNarrationAudio(
     ffmpegPath = require("@ffmpeg-installer/ffmpeg").path;
   }
 
+  const videoDir = getVideoDir();
   const inputPath = resolveJobVideoPath(videoUrl);
   if (!fs.existsSync(inputPath)) {
     throw new Error(`Recorded video not found: ${inputPath}`);
@@ -186,7 +186,7 @@ export async function muxNarrationAudio(
 
   const inputFileName = path.basename(inputPath);
   const outputFileName = `narrated-${inputFileName.replace(/\.(webm|mp4)$/i, ".mp4")}`;
-  const outputPath = path.join(VIDEO_DIR, outputFileName);
+  const outputPath = path.join(videoDir, outputFileName);
 
   const [videoDur, audioDur] = await Promise.all([
     probeMediaDuration(inputPath),
@@ -224,7 +224,7 @@ export async function muxNarrationAudio(
     ];
 
     const proc = spawn(ffmpegPath, args, {
-      cwd: VIDEO_DIR,
+      cwd: videoDir,
       stdio: "pipe",
     });
 
@@ -236,7 +236,7 @@ export async function muxNarrationAudio(
     proc.on("error", reject);
     proc.on("close", (code) => {
       if (code === 0 && fs.existsSync(outputPath)) {
-        resolve(`/videos/${outputFileName}`);
+        resolve(toPublicVideoUrl(outputFileName));
       } else {
         console.error("[Mux] FFmpeg failed:", errLog.slice(-1000));
         reject(new Error(`Audio muxing failed (FFmpeg exit code ${code})`));
