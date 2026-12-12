@@ -1,108 +1,185 @@
-
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { BrowserAction, SpeechSegment } from "./demo-types";
+import { validateBrowserActions } from "./security";
 
-const apiKey = process.env.GEMINI_API_KEY;
+export type { BrowserAction };
 
-if (!apiKey) {
-  console.warn("GEMINI_API_KEY is not defined");
+const MODELS_TO_TRY = [
+  "gemini-2.5-flash-lite",
+  "gemini-flash-latest",
+  "gemini-3.5-flash-lite",
+];
+
+function getGenAI(): GoogleGenerativeAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY is not configured in environment variables.");
+  }
+  return new GoogleGenerativeAI(apiKey);
 }
 
-const genAI = new GoogleGenerativeAI(apiKey || "");
+/**
+ * Calls Gemini with automatic model fallback and rate-limit handling,
+ * returning parsed JSON of type T.
+ */
+export async function callGeminiJson<T>(prompt: string): Promise<T> {
+  const genAI = getGenAI();
+  let lastError: Error | null = null;
 
-export interface BrowserAction {
-  action: "click" | "type" | "scroll" | "wait" | "navigate" | "done";
-  selector?: string;
-  value?: string;
-  description?: string;
-  timestamp?: number;
-  duration?: number;
-  coordinates?: { x: number; y: number };
+  for (const modelName of MODELS_TO_TRY) {
+    try {
+      const model = genAI.getGenerativeModel({
+        model: modelName,
+        generationConfig: { responseMimeType: "application/json" },
+      });
+
+      const result = await model.generateContent(prompt);
+      const text = result.response.text().trim();
+
+      // Extract JSON array or object cleanly
+      const jsonMatch = text.match(/(\[[\s\S]*\]|\{[\s\S]*\})/);
+      if (!jsonMatch) {
+        throw new Error(`Model ${modelName} did not return valid JSON.`);
+      }
+
+      return JSON.parse(jsonMatch[0]) as T;
+    } catch (error: unknown) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      lastError = err;
+
+      if (err.message.includes("429") || err.message.includes("Too Many Requests")) {
+        console.log(
+          `[AI Agent] Rate limit hit for ${modelName}. Waiting 15s before trying next model...`
+        );
+        await new Promise((res) => setTimeout(res, 15000));
+      }
+    }
+  }
+
+  throw new Error(`AI request failed: ${lastError?.message || "Unknown error"}`);
 }
 
+function normalizeActionArray(raw: unknown): unknown[] {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === "object") return [raw];
+  return [];
+}
 
+/**
+ * Converts a user-provided demonstration script into an ordered sequence of
+ * structured Playwright BrowserAction objects, strictly respecting the user's
+ * sequence and intent without adding unrelated navigation or features.
+ */
+export async function generateScriptActions(
+  script: string,
+  currentUrl: string,
+  pageState: string
+): Promise<BrowserAction[]> {
+  const prompt = `
+You are an expert browser automation agent for AutoDemo.ai.
+Your task is to convert the user's explicit demonstration script into a sequence of Playwright browser actions.
+
+TARGET URL: ${currentUrl}
+
+USER SCRIPT:
+"""
+${script}
+"""
+
+INITIAL PAGE STATE (Simplified visible DOM):
+${pageState.slice(0, 25000)}
+
+STRICT RULES:
+1. Prioritize and preserve the exact order of operations requested in the user script.
+2. Do NOT add unrelated features, unrequested pages, or unnecessary navigation.
+3. Resolve ambiguous steps into concrete Playwright actions without altering the user's intended outcome.
+4. Identify dependencies between steps (e.g., opening a menu before clicking an item inside it, waiting for navigation/results after submitting).
+5. Use specific selectors from the INITIAL PAGE STATE (id, aria-label, name, placeholder, text, or CSS) when visible. If an element will appear on a later page or modal, use a robust semantic or text-based Playwright selector (e.g., button:has-text("Add to Cart"), a:has-text("Products"), input[placeholder*="Search"]).
+6. Return ONLY a JSON Array of action objects.
+
+Available Actions:
+- { "action": "click", "selector": "...", "description": "...", "expectedOutcome": "..." }
+- { "action": "type", "selector": "...", "value": "...", "description": "...", "expectedOutcome": "..." }
+- { "action": "select", "selector": "...", "value": "...", "description": "...", "expectedOutcome": "..." }
+- { "action": "hover", "selector": "...", "description": "...", "expectedOutcome": "..." }
+- { "action": "press", "selector": "...", "value": "Enter", "description": "...", "expectedOutcome": "..." }
+- { "action": "scroll", "value": "down" | "up" | "bottom" | "top", "description": "..." }
+- { "action": "wait", "value": "1500", "description": "..." }
+- { "action": "navigate", "value": "https://...", "description": "..." }
+- { "action": "done", "description": "Finish demonstration" }
+`;
+
+  try {
+    const raw = await callGeminiJson<unknown>(prompt);
+    const arr = normalizeActionArray(raw);
+    return await validateBrowserActions(arr);
+  } catch (error) {
+    console.error("[AI Agent] generateScriptActions failed:", error);
+    return [];
+  }
+}
+
+/**
+ * Generates browser actions synchronized to timestamped SpeechSegments.
+ */
+export async function generateSpeechSyncActions(
+  segments: SpeechSegment[],
+  currentUrl: string,
+  pageState: string
+): Promise<BrowserAction[]> {
+  const prompt = `
+You are an expert browser automation & narration choreographer for AutoDemo.ai.
+Generate a sequence of Playwright browser actions synchronized with the user's timestamped speech narration segments.
+
+TARGET URL: ${currentUrl}
+
+SPEECH NARRATION TIMELINE:
+${JSON.stringify(
+  segments.map((s) => ({
+    segmentId: s.id,
+    startTimeSeconds: s.startTime,
+    endTimeSeconds: s.endTime,
+    functionality: s.functionality || null,
+    narrationText: s.text,
+  })),
+  null,
+  2
+)}
+
+INITIAL PAGE STATE (Simplified visible DOM):
+${pageState.slice(0, 22000)}
+
+RULES:
+1. For each narration segment, generate 1-3 visual browser actions that demonstrate what the narrator is describing (and the specified functionality, if provided) during [startTimeSeconds, endTimeSeconds].
+2. Include "segmentId" and "targetStartTime" (in seconds, matching or within the segment's [startTimeSeconds, endTimeSeconds] window) on each action.
+3. For introductory/overview narration segments where no click is needed, use gentle "scroll" or "hover" or "wait" actions so the viewer sees the relevant area.
+4. Use specific selectors from INITIAL PAGE STATE when visible, or robust text/role selectors for subsequent UI states.
+5. Return ONLY a JSON Array of BrowserAction objects.
+
+Example:
+[
+  { "action": "scroll", "value": "top", "segmentId": "seg-1", "targetStartTime": 0, "description": "Show homepage hero" },
+  { "action": "click", "selector": "a:has-text('Products')", "segmentId": "seg-2", "targetStartTime": 8, "description": "Open Products section" }
+]
+`;
+
+  try {
+    const raw = await callGeminiJson<unknown>(prompt);
+    const arr = normalizeActionArray(raw);
+    return await validateBrowserActions(arr);
+  } catch (error) {
+    console.error("[AI Agent] generateSpeechSyncActions failed:", error);
+    return [];
+  }
+}
+
+/**
+ * Backward-compatible alias for legacy callers.
+ */
 export async function generateBrowserActions(
   instructions: string,
   currentUrl: string,
   pageState: string
 ): Promise<BrowserAction[]> {
-  // Use a capable model for reasoning - trying multiple just in case
-  // Prioritize the known working Lite model to avoid wait times
-  const modelsToTry = [
-    "gemini-2.5-flash-lite",
-    "gemini-flash-latest",
-    "gemini-2.0-flash-lite"
-  ];
-
-  const prompt = `
-    You are an expert browser automation agent. 
-    You need to generate a sequence of actions to fulfill the user's instructions.
-    
-    USER INSTRUCTIONS: "${instructions}"
-    TARGET URL: ${currentUrl}
-    
-    INITIAL PAGE STATE (Simplified HTML):
-    ${pageState}
-    
-    Task:
-    1. Analyze the User Instructions and the Initial Page State.
-    2. Generate a COMPLETE sequence of valid Playwright actions to achieve the goal.
-    3. If the goal requires interacting with elements NOT yet visible (e.g. on a subsequent page after clicking), infer the likely actions or generic selectors.
-    
-    Available Actions:
-    - click(selector): Click an element.
-    - type(selector, value): Type text into an input.
-    - scroll(value): "down", "up", "bottom", "top".
-    - wait(value): milliseconds (e.g. "2000").
-    - navigate(url): Go to a URL.
-    
-    Rules:
-    - Use specific selectors from the HTML (id, class, aria-label) when available.
-    - If you don't see an element but expect it (like a login form after clicking login), make a best guess or use a robust text-based selector (e.g. 'input[placeholder="Email"]').
-    - Return ONLY a JSON Array of action objects.
-    
-    Example JSON:
-    [
-      { "action": "navigate", "value": "https://example.com" },
-      { "action": "click", "selector": "button.login", "description": "Click login" },
-      { "action": "type", "selector": "#username", "value": "demo", "description": "Enter username" }
-    ]
-  `;
-
-  let lastError;
-
-  for (const modelName of modelsToTry) {
-    try {
-      const model = genAI.getGenerativeModel({
-        model: modelName,
-        generationConfig: { responseMimeType: "application/json" }
-      });
-
-      const result = await model.generateContent(prompt);
-      const response = await result.response;
-      const text = response.text();
-
-      const jsonMatch = text.match(/\[[\s\S]*\]/);
-      if (!jsonMatch) {
-        // Try single object fallback
-        const objMatch = text.match(/\{[\s\S]*\}/);
-        if (objMatch) return [JSON.parse(objMatch[0])];
-
-        throw new Error("No JSON array returned");
-      }
-
-      return JSON.parse(jsonMatch[0]);
-
-    } catch (error: any) {
-      lastError = error;
-
-      // Rate Limit Handling
-      if (error.message.includes("429") || error.message.includes("Too Many Requests")) {
-        console.log(`[AI Agent] Rate limit hit for ${modelName}. Waiting 60s before trying next model...`);
-        await new Promise(res => setTimeout(res, 61000)); // Wait 61s to be safe
-      }
-    }
-  }
-
-  console.error(`AI Planning Failed: ${lastError?.message}`);
-  return [];
+  return generateScriptActions(instructions, currentUrl, pageState);
 }

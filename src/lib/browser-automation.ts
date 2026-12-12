@@ -1,230 +1,462 @@
-
-import { chromium, Browser, Page, BrowserContext } from "playwright";
+import { chromium, Browser, Page, BrowserContext, Locator } from "playwright";
 import path from "path";
 import fs from "fs";
-import { BrowserAction, generateBrowserActions } from "./ai-agent";
+import { generateScriptActions, generateSpeechSyncActions } from "./ai-agent";
+import { BrowserAction, DemoPlan, SpeechSegment } from "./demo-types";
+import { isJobCancelled, markJobActionCompleted, updateJob } from "./job-manager";
+import {
+  acquireBrowserSlot,
+  isDestructiveOrFinancialLabel,
+  releaseBrowserSlot,
+  validateBrowserActions,
+  validatePublicUrl,
+} from "./security";
 
-// Ensure videos directory exists
 const VIDEO_DIR = path.join(process.cwd(), "public", "videos");
-if (!fs.existsSync(VIDEO_DIR)) {
+const MAX_EXECUTION_MS = 120_000;
+
+function ensureVideoDir(): void {
+  if (!fs.existsSync(VIDEO_DIR)) {
     fs.mkdirSync(VIDEO_DIR, { recursive: true });
+  }
 }
 
-async function capturePageState(page: Page): Promise<string> {
-    // We capture a simplified DOM structure to save tokens and reduce noise for the LLM
-    return await page.evaluate(() => {
-        const relevantTags = ['button', 'a', 'input', 'select', 'textarea', 'h1', 'h2', 'h3', 'label', 'span', 'div'];
+export async function capturePageState(page: Page): Promise<string> {
+  return await page.evaluate(() => {
+    function isVisible(el: Element): boolean {
+      const style = window.getComputedStyle(el);
+      return (
+        style.display !== "none" &&
+        style.visibility !== "hidden" &&
+        style.opacity !== "0"
+      );
+    }
 
-        function isVisible(el: Element): boolean {
-            const style = window.getComputedStyle(el);
-            return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+    function cleanAttributes(el: Element): string {
+      let str = `<${el.tagName.toLowerCase()}`;
+      if (el.id) str += ` id="${el.id}"`;
+      if (el.className && typeof el.className === "string") {
+        const cls = el.className.split(" ").filter(Boolean).slice(0, 2).join(" ");
+        if (cls) str += ` class="${cls}"`;
+      }
+      if (el.getAttribute("role")) str += ` role="${el.getAttribute("role")}"`;
+      if (el.getAttribute("aria-label")) {
+        str += ` aria-label="${el.getAttribute("aria-label")}"`;
+      }
+      if (el.getAttribute("name")) str += ` name="${el.getAttribute("name")}"`;
+      if (el.getAttribute("placeholder")) {
+        str += ` placeholder="${el.getAttribute("placeholder")}"`;
+      }
+      if (el.getAttribute("type")) str += ` type="${el.getAttribute("type")}"`;
+      if (el.tagName === "A") str += ` href="${el.getAttribute("href")}"`;
+      str += ">";
+      return str;
+    }
+
+    function traverse(node: Element, depth: number): string {
+      if (depth > 18 || !isVisible(node)) return "";
+
+      if (
+        node.children.length === 0 &&
+        node.textContent &&
+        node.textContent.trim().length > 0
+      ) {
+        const text = node.textContent.trim();
+        if (text.length < 200) {
+          return `${cleanAttributes(node)}${text}</${node.tagName.toLowerCase()}>`;
         }
+      }
 
-        function cleanAttributes(el: Element): string {
-            let str = `<${el.tagName.toLowerCase()}`;
+      let inner = "";
+      for (const child of Array.from(node.children)) {
+        inner += traverse(child, depth + 1);
+      }
 
-            if (el.id) str += ` id="${el.id}"`;
-            if (el.className && typeof el.className === 'string') str += ` class="${el.className.split(' ').slice(0, 2).join(' ')}"`; // Limit classes
+      const tag = node.tagName.toLowerCase();
+      if (
+        inner.length > 0 ||
+        ["button", "a", "input", "select", "textarea"].includes(tag)
+      ) {
+        return `${cleanAttributes(node)}${inner}</${tag}>`;
+      }
 
-            // Critical accessibility attributes
-            if (el.getAttribute('role')) str += ` role="${el.getAttribute('role')}"`;
-            if (el.getAttribute('aria-label')) str += ` aria-label="${el.getAttribute('aria-label')}"`;
-            if (el.getAttribute('name')) str += ` name="${el.getAttribute('name')}"`;
-            if (el.getAttribute('placeholder')) str += ` placeholder="${el.getAttribute('placeholder')}"`;
-            if (el.getAttribute('type')) str += ` type="${el.getAttribute('type')}"`;
-            if (el.tagName === 'A') str += ` href="${el.getAttribute('href')}"`;
+      return "";
+    }
 
-            str += '>';
-            return str;
-        }
+    return traverse(document.body, 0);
+  });
+}
 
-        function traverse(node: Element, depth: number): string {
-            if (depth > 20) return ""; // Increased depth limit significantly
-            if (!isVisible(node)) return "";
+/**
+ * Resolves a Playwright locator with bounded semantic fallback if the primary
+ * CSS/Playwright selector is not immediately visible.
+ */
+async function resolveLocator(
+  page: Page,
+  selector: string,
+  description?: string
+): Promise<Locator> {
+  const primary = page.locator(selector).first();
+  try {
+    await primary.waitFor({ state: "visible", timeout: 5000 });
+    return primary;
+  } catch {
+    // Bounded semantic fallback using quoted text or description keywords
+    const textMatch = selector.match(/:has-text\(["'](.+?)["']\)/i);
+    const labelCandidate = textMatch?.[1] || description;
+    if (labelCandidate) {
+      const byRoleBtn = page
+        .getByRole("button", { name: labelCandidate })
+        .first();
+      if (await byRoleBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
+        return byRoleBtn;
+      }
+      const byRoleLink = page
+        .getByRole("link", { name: labelCandidate })
+        .first();
+      if (await byRoleLink.isVisible({ timeout: 1500 }).catch(() => false)) {
+        return byRoleLink;
+      }
+      const byText = page.getByText(labelCandidate, { exact: false }).first();
+      if (await byText.isVisible({ timeout: 1500 }).catch(() => false)) {
+        return byText;
+      }
+    }
+    // Re-throw via primary wait so caller receives a clear selector error
+    await primary.waitFor({ state: "visible", timeout: 2000 });
+    return primary;
+  }
+}
 
-            // If it's a leaf node with text
-            if (node.children.length === 0 && node.textContent && node.textContent.trim().length > 0) {
-                // relaxed relevance check: include anything with text unless very long
-                if (node.textContent.trim().length < 200) {
-                    return `${cleanAttributes(node)}${node.textContent.trim().substring(0, 200)}</${node.tagName.toLowerCase()}>`;
-                }
-            }
+export interface AgenticSessionOptions {
+  jobId?: string;
+  demoPlan?: DemoPlan;
+  speechSegments?: SpeechSegment[];
+  targetTotalDuration?: number; // seconds
+  onProgress?: (message: string, currentAction?: string) => void;
+}
 
-            // If it's a container (form, div, etc)
-            let inner = "";
-            for (const child of Array.from(node.children)) {
-                inner += traverse(child, depth + 1);
-            }
+export async function runAgenticSession(
+  url: string,
+  instructionsOrOptions: string | AgenticSessionOptions,
+  maybeOptions?: AgenticSessionOptions
+): Promise<{ videoUrl: string; actionsTaken: BrowserAction[] }> {
+  const options: AgenticSessionOptions =
+    typeof instructionsOrOptions === "string"
+      ? maybeOptions || {}
+      : instructionsOrOptions;
+  const instructions =
+    typeof instructionsOrOptions === "string" ? instructionsOrOptions : "";
 
-            // Always include buttons, links, inputs regardless of inner content
-            if (inner.length > 0 || ['button', 'a', 'input', 'select', 'textarea'].includes(node.tagName.toLowerCase())) {
-                return `${cleanAttributes(node)}${inner}</${node.tagName.toLowerCase()}>`;
-            }
-            // Include divs/spans only if they have relevant children
-            if (inner.length > 0) {
-                return `${cleanAttributes(node)}${inner}</${node.tagName.toLowerCase()}>`;
-            }
+  const parsedUrl = await validatePublicUrl(url);
+  ensureVideoDir();
+  acquireBrowserSlot();
 
-            return "";
-        }
+  const sessionKey = options.jobId || `ts-${Date.now()}`;
+  const jobTempDir = path.join(VIDEO_DIR, `tmp-${sessionKey}`);
+  fs.mkdirSync(jobTempDir, { recursive: true });
 
-        return traverse(document.body, 0);
+  let browser: Browser | null = null;
+  let context: BrowserContext | null = null;
+  let page: Page | null = null;
+  const actionsTaken: BrowserAction[] = [];
+  const finalVideoName = `video-${sessionKey}.webm`;
+  const finalVideoPath = path.join(VIDEO_DIR, finalVideoName);
+
+  try {
+    options.onProgress?.("Launching browser session...");
+
+    browser = await chromium.launch({
+      headless: true,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
     });
-}
 
-export async function runAgenticSession(url: string, instructions: string): Promise<{ videoUrl: string, actionsTaken: BrowserAction[] }> {
-    const timestamp = Date.now();
-    const videoFileName = `video-${timestamp}.mp4`; // Intent; Playwright decides ext
+    context = await browser.newContext({
+      viewport: { width: 1280, height: 720 },
+      recordVideo: {
+        dir: jobTempDir,
+        size: { width: 1280, height: 720 },
+      },
+    });
 
-    let browser: Browser | null = null;
-    let context: BrowserContext | null = null;
-    let page: Page | null = null;
-    const actionsTaken: BrowserAction[] = [];
-
-    try {
-        browser = await chromium.launch({
-            headless: true,
-            args: ['--no-sandbox', '--disable-setuid-sandbox']
-        });
-
-        context = await browser.newContext({
-            viewport: { width: 1280, height: 720 },
-            recordVideo: {
-                dir: VIDEO_DIR,
-                size: { width: 1280, height: 720 },
-            },
-        });
-
-        page = await context.newPage();
-
-        console.log(`[Agent] Navigating to ${url}`);
-        await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
-        await page.waitForTimeout(3000); // Allow hydration
-
-
-        // 1. Capture State ONCE
-        console.log("[Agent] Capturing initial page state...");
-        const pageState = await capturePageState(page);
-
-        // 2. Generate Plan
-        console.log("[Agent] Generating action plan...");
-        const actions = await generateBrowserActions(instructions, url, pageState);
-        console.log(`[Agent] Plan generated: ${actions.length} actions.`);
-
-        if (actions.length === 0) {
-            console.error("[Agent] No actions generated.");
+    // SSRF protection for all outgoing requests & redirects
+    await context.route("**/*", async (route) => {
+      const reqUrl = route.request().url();
+      if (reqUrl.startsWith("http://") || reqUrl.startsWith("https://")) {
+        try {
+          await validatePublicUrl(reqUrl);
+        } catch {
+          await route.abort("blockedbyclient");
+          return;
         }
+      }
+      await route.continue();
+    });
 
-        // 3. Execute Plan
-        const startTime = Date.now();
-        console.log(`[Agent] Starting execution at ${startTime}`);
+    page = await context.newPage();
 
-        for (const action of actions) {
-            if (action.action === "done") break;
+    options.onProgress?.("Navigating to target website...");
+    await page.goto(parsedUrl.toString(), {
+      waitUntil: "domcontentloaded",
+      timeout: 30000,
+    });
+    // Condition-based readiness instead of fixed 3000ms wait
+    await page.waitForLoadState("networkidle", { timeout: 3500 }).catch(() => {});
 
-            // Time relative to start of video execution (approx)
-            action.timestamp = Date.now() - startTime;
+    if (isJobCancelled(options.jobId)) {
+      throw new Error("Demonstration cancelled by user.");
+    }
 
-            try {
-                console.log(`[Agent] Executing: ${action.action} ${action.selector || ""} ${action.value || ""}`);
+    // Determine actions: from approved DemoPlan, SpeechSegments, or script planner
+    let plannedActions: BrowserAction[] = [];
+    if (options.demoPlan) {
+      plannedActions = options.demoPlan.steps.flatMap((step) => step.actions);
+    } else if (options.speechSegments && options.speechSegments.length > 0) {
+      options.onProgress?.("Synchronizing browser actions with speech timeline...");
+      const pageState = await capturePageState(page);
+      plannedActions = await generateSpeechSyncActions(
+        options.speechSegments,
+        parsedUrl.toString(),
+        pageState
+      );
+    } else {
+      options.onProgress?.("Analyzing script and page structure...");
+      const pageState = await capturePageState(page);
+      plannedActions = await generateScriptActions(
+        instructions,
+        parsedUrl.toString(),
+        pageState
+      );
+    }
 
-                switch (action.action) {
-                    case "click":
-                        if (action.selector) {
-                            const el = page.locator(action.selector).first();
-                            await el.waitFor({ state: 'visible', timeout: 8000 });
+    plannedActions = await validateBrowserActions(plannedActions);
+    if (plannedActions.length === 0) {
+      throw new Error("No valid browser actions were generated for execution.");
+    }
 
-                            // Capture coordinates for zoom
-                            const box = await el.boundingBox();
-                            if (box) {
-                                action.coordinates = {
-                                    x: box.x + box.width / 2,
-                                    y: box.y + box.height / 2
-                                };
-                            }
+    const startTime = Date.now();
+    let consecutiveFailures = 0;
 
-                            // Highlight before clicking for video clarity
-                            await el.evaluate((node) => { (node as HTMLElement).style.border = '2px solid red'; });
-                            await page.waitForTimeout(500); // Visual pause
-                            await el.click({ timeout: 5000 });
-                        }
-                        break;
-                    case "type":
-                        if (action.selector && action.value) {
-                            const el = page.locator(action.selector).first();
-                            await el.waitFor({ state: 'visible', timeout: 8000 });
+    for (const rawAction of plannedActions) {
+      if (isJobCancelled(options.jobId)) {
+        throw new Error("Demonstration cancelled by user.");
+      }
+      if (Date.now() - startTime > MAX_EXECUTION_MS) {
+        console.warn("[Agent] Execution timeout reached; finalizing recording.");
+        break;
+      }
+      if (rawAction.action === "done") break;
 
-                            // Capture coordinates for zoom
-                            const box = await el.boundingBox();
-                            if (box) {
-                                action.coordinates = {
-                                    x: box.x + box.width / 2,
-                                    y: box.y + box.height / 2
-                                };
-                            }
+      const action: BrowserAction = { ...rawAction };
 
-                            await el.evaluate((node) => { (node as HTMLElement).style.border = '2px solid blue'; });
-                            await el.fill(action.value, { timeout: 5000 });
-                        }
-                        break;
-                    case "scroll":
-                        if (action.value === "bottom") {
-                            await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-                        } else if (action.value === "top") {
-                            await page.evaluate(() => window.scrollTo(0, 0));
-                        } else {
-                            await page.mouse.wheel(0, 500);
-                        }
-                        break;
-                    case "wait":
-                        const ms = parseInt(action.value || "1000");
-                        await page.waitForTimeout(ms);
-                        break;
-                    case "navigate":
-                        if (action.value) await page.goto(action.value, { waitUntil: "domcontentloaded" });
-                        break;
-                }
+      // Synchronize with targetStartTime when executing Speech Script Mode
+      if (typeof action.targetStartTime === "number" && action.targetStartTime > 0) {
+        const targetMs = Math.min(action.targetStartTime * 1000, MAX_EXECUTION_MS - 2000);
+        const elapsedMs = Date.now() - startTime;
+        if (targetMs > elapsedMs) {
+          await page.waitForTimeout(targetMs - elapsedMs);
+        }
+      }
 
-                // Calculate duration
-                action.duration = (Date.now() - startTime) - (action.timestamp || 0);
+      action.timestamp = Date.now() - startTime;
+      const label =
+        action.description ||
+        `${action.action}${action.selector ? ` (${action.selector})` : ""}`;
 
-                actionsTaken.push(action);
-                await page.waitForTimeout(1000);
+      options.onProgress?.(`Executing: ${label}`, label);
+      if (options.jobId) {
+        updateJob(options.jobId, { currentAction: label });
+      }
 
-            } catch (err: any) {
-                console.error(`[Agent] Step failed: ${err.message}`);
-                // Continue to next step? Often yes, because maybe the wait wasn't long enough or selector was fuzzy.
+      try {
+        switch (action.action) {
+          case "click": {
+            if (!action.selector) throw new Error("Missing selector for click");
+            if (isDestructiveOrFinancialLabel(`${action.selector} ${action.description || ""}`)) {
+              throw new Error("Blocked potentially destructive or financial action.");
             }
+            const el = await resolveLocator(page, action.selector, action.description);
+            const box = await el.boundingBox();
+            if (box) {
+              action.coordinates = {
+                x: box.x + box.width / 2,
+                y: box.y + box.height / 2,
+              };
+            }
+            await el.evaluate((node) => {
+              (node as HTMLElement).style.outline = "2px solid #ef4444";
+            }).catch(() => {});
+            await page.waitForTimeout(250);
+            const urlBefore = page.url();
+            await el.click({ timeout: 5000 });
+            // Wait briefly for navigation or DOM settle
+            if (page.url() !== urlBefore) {
+              await page.waitForLoadState("domcontentloaded", { timeout: 5000 }).catch(() => {});
+            } else {
+              await page.waitForTimeout(400);
+            }
+            break;
+          }
+
+          case "type": {
+            if (!action.selector || action.value === undefined) {
+              throw new Error("Missing selector or value for type");
+            }
+            const el = await resolveLocator(page, action.selector, action.description);
+            const box = await el.boundingBox();
+            if (box) {
+              action.coordinates = {
+                x: box.x + box.width / 2,
+                y: box.y + box.height / 2,
+              };
+            }
+            await el.evaluate((node) => {
+              (node as HTMLElement).style.outline = "2px solid #3b82f6";
+            }).catch(() => {});
+            await el.fill(action.value, { timeout: 5000 });
+            await page.waitForTimeout(300);
+            break;
+          }
+
+          case "hover": {
+            if (!action.selector) throw new Error("Missing selector for hover");
+            const el = await resolveLocator(page, action.selector, action.description);
+            const box = await el.boundingBox();
+            if (box) {
+              action.coordinates = {
+                x: box.x + box.width / 2,
+                y: box.y + box.height / 2,
+              };
+            }
+            await el.hover({ timeout: 4000 });
+            await page.waitForTimeout(350);
+            break;
+          }
+
+          case "select": {
+            if (!action.selector || action.value === undefined) {
+              throw new Error("Missing selector or value for select");
+            }
+            const el = await resolveLocator(page, action.selector, action.description);
+            const box = await el.boundingBox();
+            if (box) {
+              action.coordinates = {
+                x: box.x + box.width / 2,
+                y: box.y + box.height / 2,
+              };
+            }
+            await el.selectOption(action.value, { timeout: 5000 });
+            await page.waitForTimeout(300);
+            break;
+          }
+
+          case "press": {
+            if (!action.value) throw new Error("Missing key value for press");
+            if (action.selector) {
+              const el = await resolveLocator(page, action.selector, action.description);
+              await el.press(action.value, { timeout: 4000 });
+            } else {
+              await page.keyboard.press(action.value);
+            }
+            await page.waitForTimeout(350);
+            break;
+          }
+
+          case "scroll": {
+            if (action.value === "bottom") {
+              await page.evaluate(() =>
+                window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" })
+              );
+            } else if (action.value === "top") {
+              await page.evaluate(() =>
+                window.scrollTo({ top: 0, behavior: "smooth" })
+              );
+            } else if (action.value === "up") {
+              await page.mouse.wheel(0, -500);
+            } else {
+              await page.mouse.wheel(0, 500);
+            }
+            await page.waitForTimeout(450);
+            break;
+          }
+
+          case "wait": {
+            const ms = Math.min(Math.max(parseInt(action.value || "1000", 10), 100), 10000);
+            await page.waitForTimeout(ms);
+            break;
+          }
+
+          case "navigate": {
+            if (!action.value) throw new Error("Missing URL for navigate");
+            const target = await validatePublicUrl(action.value);
+            await page.goto(target.toString(), {
+              waitUntil: "domcontentloaded",
+              timeout: 20000,
+            });
+            await page.waitForLoadState("networkidle", { timeout: 2500 }).catch(() => {});
+            break;
+          }
+
+          case "extract":
+          case "screenshot": {
+            await page.waitForTimeout(250);
+            break;
+          }
         }
 
-        // Wait longer at the end to ensure video captures the result of the last action (e.g. navigation)
-        await page.waitForTimeout(5000);
+        action.success = true;
+        action.duration = Date.now() - startTime - (action.timestamp || 0);
+        actionsTaken.push(action);
+        consecutiveFailures = 0;
 
-    } catch (error) {
-        console.error("[Agent] Session failed:", error);
-        throw error;
-    } finally {
-        if (context) await context.close();
-        if (browser) await browser.close();
-    }
-
-    // Rename video logic (same as before)
-    const recentFiles = fs.readdirSync(VIDEO_DIR)
-        .filter(f => f.endsWith('.webm'))
-        .map(f => ({ name: f, time: fs.statSync(path.join(VIDEO_DIR, f)).mtime.getTime() }))
-        .sort((a, b) => b.time - a.time);
-
-    if (recentFiles.length > 0) {
-        // Wait slightly to ensure handle release?
-        const latestVideo = recentFiles[0].name;
-        // Check if created recently (within last 1 min)
-        if (Date.now() - recentFiles[0].time < 60000) {
-            // Rename
-            const newName = `video-${Date.now()}.webm`;
-            fs.renameSync(path.join(VIDEO_DIR, latestVideo), path.join(VIDEO_DIR, newName));
-            return { videoUrl: `/videos/${newName}`, actionsTaken };
+        if (options.jobId) {
+          markJobActionCompleted(options.jobId, label);
         }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[Agent] Step failed (${label}): ${message}`);
+        action.success = false;
+        action.error = message;
+        action.duration = Date.now() - startTime - (action.timestamp || 0);
+        actionsTaken.push(action);
+        consecutiveFailures += 1;
+
+        // Avoid blindly continuing after repeated critical failures
+        if (consecutiveFailures >= 3) {
+          throw new Error(`Execution aborted after ${consecutiveFailures} consecutive action failures: ${message}`);
+        }
+      }
     }
 
+    // Ensure recording covers target narration duration or brief settle wait
+    const elapsedTotal = Date.now() - startTime;
+    const minEndMs = options.targetTotalDuration
+      ? Math.min(options.targetTotalDuration * 1000 + 500, MAX_EXECUTION_MS)
+      : 0;
+    const remainingMs = Math.max(1500, minEndMs - elapsedTotal);
+    await page.waitForTimeout(remainingMs);
+
+    const videoHandle = page.video();
+    await context.close();
+    context = null;
+
+    if (videoHandle) {
+      await videoHandle.saveAs(finalVideoPath);
+    }
+  } finally {
+    if (context) await context.close().catch(() => {});
+    if (browser) await browser.close().catch(() => {});
+    try {
+      fs.rmSync(jobTempDir, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup error
+    }
+    releaseBrowserSlot();
+  }
+
+  if (!fs.existsSync(finalVideoPath)) {
     return { videoUrl: "", actionsTaken };
+  }
+
+  return { videoUrl: `/videos/${finalVideoName}`, actionsTaken };
 }

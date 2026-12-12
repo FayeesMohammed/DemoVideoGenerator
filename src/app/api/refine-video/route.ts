@@ -1,33 +1,48 @@
-
 import { NextRequest, NextResponse } from "next/server";
+import { setJobStatus, updateJob } from "@/lib/job-manager";
 import { refineVideo } from "@/lib/video-refiner-v2";
 
 export async function POST(req: NextRequest) {
-    try {
-        const body = await req.json();
-        const { videoUrl, actions } = body;
+  let jobId: string | undefined;
 
-        console.log("Refining video:", videoUrl);
+  try {
+    const body = await req.json();
+    const { videoUrl, actions, jobId: bodyJobId } = body;
+    jobId = bodyJobId;
 
-        if (!videoUrl || !actions) {
-            return NextResponse.json(
-                { error: "Video URL and actions are required" },
-                { status: 400 }
-            );
-        }
-
-        const refinedVideoUrl = await refineVideo(videoUrl, actions);
-
-        return NextResponse.json({
-            success: true,
-            videoUrl: refinedVideoUrl
-        });
-
-    } catch (error: any) {
-        console.error("Refine API Error:", error);
-        return NextResponse.json(
-            { error: error.message || "Refinement processing failed" },
-            { status: 500 }
-        );
+    if (!videoUrl || !Array.isArray(actions)) {
+      return NextResponse.json(
+        { error: "Video URL and actions array are required." },
+        { status: 400 }
+      );
     }
+
+    if (jobId) {
+      setJobStatus(jobId, "refining_video", "Refining video with dynamic zoom...");
+    }
+
+    const refinedVideoUrl = await refineVideo(videoUrl, actions);
+
+    if (jobId) {
+      updateJob(jobId, {
+        refinedVideoUrl,
+        status: "completed",
+        statusMessage: "Video ready.",
+        completedAt: Date.now(),
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      videoUrl: refinedVideoUrl,
+    });
+  } catch (error: unknown) {
+    const message =
+      error instanceof Error ? error.message : "Refinement processing failed";
+    console.error("Refine API Error:", error);
+    if (jobId) {
+      setJobStatus(jobId, "failed", message, { error: message });
+    }
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 }

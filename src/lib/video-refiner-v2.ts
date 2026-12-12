@@ -1,171 +1,214 @@
 import path from "path";
 import fs from "fs";
 import { spawn } from "child_process";
-import { BrowserAction } from "./ai-agent";
+import { BrowserAction } from "./demo-types";
+import { resolveJobVideoPath } from "./security";
 
-// Only import these on the server side
 let ffmpegPath: string;
 
 try {
-    if (typeof window === 'undefined') {
-        const ffmpegInstaller = require("@ffmpeg-installer/ffmpeg");
-        ffmpegPath = ffmpegInstaller.path;
-    }
-} catch (e) {
-    console.warn("FFmpeg binaries not found");
+  if (typeof window === "undefined") {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ffmpegInstaller = require("@ffmpeg-installer/ffmpeg");
+    ffmpegPath = ffmpegInstaller.path;
+  }
+} catch {
+  console.warn("FFmpeg binaries not found at module load");
 }
 
 const VIDEO_DIR = path.join(process.cwd(), "public", "videos");
 
-export async function refineVideo(videoUrl: string, actions: BrowserAction[]): Promise<string> {
-    if (!ffmpegPath) {
-        // Double check load
-        try {
-            const ffmpegInstaller = require("@ffmpeg-installer/ffmpeg");
-            ffmpegPath = ffmpegInstaller.path;
-        } catch (e) {
-            throw new Error("FFmpeg binaries are missing on the server.");
-        }
+export async function refineVideo(
+  videoUrl: string,
+  actions: BrowserAction[]
+): Promise<string> {
+  if (!ffmpegPath) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const ffmpegInstaller = require("@ffmpeg-installer/ffmpeg");
+      ffmpegPath = ffmpegInstaller.path;
+    } catch {
+      throw new Error("FFmpeg binaries are missing on the server.");
     }
+  }
 
-    // Video URL to filename
-    const videoFileName = videoUrl.split('/').pop();
-    if (!videoFileName) throw new Error("Invalid video URL");
+  const inputPath = resolveJobVideoPath(videoUrl);
+  if (!fs.existsSync(inputPath)) {
+    throw new Error(`Video file not found: ${inputPath}`);
+  }
 
-    // Check if files exist
-    const inputPath = path.join(VIDEO_DIR, videoFileName);
-    if (!fs.existsSync(inputPath)) {
-        throw new Error(`Video file not found: ${inputPath}`);
-    }
+  const inputFileName = path.basename(inputPath);
+  const outputFileName = `refined-${inputFileName.replace(/\.(webm|mp4)$/i, ".mp4")}`;
+  const outputPath = path.join(VIDEO_DIR, outputFileName);
 
-    const outputFileName = `refined-${videoFileName.replace('.webm', '.mp4')}`;
-    const outputPath = path.join(VIDEO_DIR, outputFileName);
+  // Only zoom into verified, successful actions with coordinates & timestamps
+  const zoomableActions = (actions || []).filter(
+    (a) =>
+      a.success !== false &&
+      a.coordinates &&
+      typeof a.timestamp === "number" &&
+      Number.isFinite(a.timestamp)
+  );
 
-    console.log(`[Refine] Processing ${videoFileName} -> ${outputFileName} in ${VIDEO_DIR}`);
+  let zOffsets = "";
+  let xOffsets = "";
+  let yOffsets = "";
 
-    // BUILD ZOOM FILTER CHAIN
-    // We want to zoom in on specific timestamps
-    // zoompan filter syntax: zoompan=z='if(between(t,start,end),1.5,1)':d=1:x='...':y='...'
+  for (const action of zoomableActions) {
+    const startT = Math.max(0, (action.timestamp! - 400) / 1000);
+    const endT = (action.timestamp! + 2200) / 1000;
 
-    // We will build: X = if(between(t,T1,T2), X1, if(between(t,T3,T4), X2, CENTER))
-    // But carefully.
+    // FFmpeg zoompan uses frame counter `on` (at fps=30 -> on/30 = seconds)
+    // and gte()/lte() functions instead of >= / <= operators.
+    const active = `(gte(on/30,${startT.toFixed(2)})*lte(on/30,${endT.toFixed(2)}))`;
 
-    // Let's implement this "Additive Offset" approach. 
+    zOffsets += `+${active}`;
 
-    let xOffsets = "";
-    let zOffsets = "";
-    let yOffsets = "";
+    const shiftX = Math.round(action.coordinates!.x - 640);
+    const shiftY = Math.round(action.coordinates!.y - 360);
 
-    // SIMPLIFIED STRATEGY: "Smart Crop"
-    // Instead of complex equations, let's use a simpler approach that is less prone to parsing errors.
-    // We will assume CENTER zoom for now to prove stability, then add dynamic X/Y if stable.
+    xOffsets += `+(${shiftX}*${active})`;
+    yOffsets += `+(${shiftY}*${active})`;
+  }
 
-    // We will build a 'select' filter to switch between normal and zoomed streams? 
-    // Complexity is high.
+  const filterComplex =
+    zoomableActions.length > 0
+      ? `[0:v]zoompan=z='min(1${zOffsets},2)':x='(iw/2)-(iw/zoom/2)${xOffsets}':y='(ih/2)-(ih/zoom/2)${yOffsets}':d=1:s=1280x720:fps=30[vout]`
+      : `[0:v]scale=1280:720,fps=30[vout]`;
 
-    // Let's go back to basics. The string length or char encoding might be the issue.
-    // Try reduced complexity: Just one zoom event to test?
-    // No, user wants it working.
+  const scriptFileName = `filter-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`;
+  const scriptPath = path.join(VIDEO_DIR, scriptFileName);
+  fs.writeFileSync(scriptPath, filterComplex, "utf8");
 
-    // NEW STRATEGY: Use the 'sendcmd' filter or just simplified zoompan with NO coordinates first.
-    // Just center zoom 2x when active.
+  return new Promise((resolve, reject) => {
+    const args = [
+      "-i",
+      inputFileName,
+      "-filter_complex_script",
+      scriptFileName,
+      "-map",
+      "[vout]",
+      "-map",
+      "0:a?",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "fast",
+      "-crf",
+      "22",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-y",
+      outputFileName,
+    ];
 
-
-    // Default Center Zoom 2x logic
-    // We want to zoom into the specific coordinates if available.
-
-    actions.forEach((action) => {
-        if (!action.coordinates || !action.timestamp) return;
-
-        // Time window: 0.5s before to 2.5s after action
-        // Timestamps are in seconds for ffmpeg
-        const startT = Math.max(0, (action.timestamp - 500) / 1000);
-        const endT = (action.timestamp + 2500) / 1000;
-
-        // Use Boolean Math instead of functions to avoid Comma Parsing Hell
-        // (t>=start)*(t<=end) evaluates to 1 if inside, 0 if outside
-        const active = `((t>=${startT})*(t<=${endT}))`;
-
-        // Zoom: Add 1.0 to base 1.0 when active -> 2.0
-        zOffsets += `+${active}`;
-
-        // Coordinates
-        const tX = action.coordinates.x;
-        const tY = action.coordinates.y;
-
-        // Panning Logic:
-        const shiftX = Math.round(tX - 640); // 1280/2
-        const shiftY = Math.round(tY - 360); // 720/2
-
-        // Additive offsets: 0 if inactive, ShiftValue if active
-        // Use parentheses to protect negative numbers
-        xOffsets += `+(${shiftX}*${active})`;
-        yOffsets += `+(${shiftY}*${active})`;
+    const proc = spawn(ffmpegPath, args, {
+      cwd: VIDEO_DIR,
+      stdio: "pipe",
     });
 
-    // Construct the filter string
-    // Simplified: Just 1 + sum(active_windows). 
-    // We remove 'min()' because its argument parser might be confusing commas inside 'between()' 
-    // as separators for 'min', causing "too many args" errors on older FFmpeg builds.
-    // If zooms overlap, it might go to 3x, which is acceptable/fun for a "furious typing" effect.
-    const zoomExpr = `1${zOffsets}`;
-    const xExpr = `(iw/2)-(iw/zoom/2)${xOffsets}`;
-    const yExpr = `(ih/2)-(ih/zoom/2)${yOffsets}`;
-
-    let filterComplex = `zoompan=z='${zoomExpr}':x='${xExpr}':y='${yExpr}':d=1:s=1280x720:fps=30`;
-
-    // 2. Write Filter Script File
-    // This bypasses Windows CLI character limit and escaping issues
-    const scriptFileName = `filter-${Date.now()}.txt`;
-    const scriptPath = path.join(VIDEO_DIR, scriptFileName);
-    fs.writeFileSync(scriptPath, filterComplex);
-
-    console.log(`[Refine] Filter script written to ${scriptPath}`);
-
-    // 3. Spawn FFmpeg with -filter_complex_script
-    return new Promise((resolve, reject) => {
-
-        const args = [
-            '-i', videoFileName,
-            '-filter_complex_script', scriptFileName,
-            '-c:v', 'libx264',
-            '-preset', 'slow', // Better compression
-            '-crf', '22',      // High quality
-            '-c:a', 'aac',
-            '-y',
-            outputFileName
-        ];
-
-        console.log(`[Refine] Spawning: ${ffmpegPath} ${args.join(' ')}`);
-
-        const proc = spawn(ffmpegPath, args, {
-            cwd: VIDEO_DIR, // Execute in video dir to find script by filename
-            stdio: 'pipe'
-        });
-
-        let errorLog = "";
-
-        proc.stderr.on('data', (data) => {
-            errorLog += data.toString();
-        });
-
-        proc.on('close', (code) => {
-            // Cleanup Script
-            try { fs.unlinkSync(scriptPath); } catch (e) { }
-
-            if (code === 0) {
-                console.log('[Refine] Success');
-                resolve(`/videos/${outputFileName}`);
-            } else {
-                console.error('[Refine] Failed with code', code);
-                console.error(errorLog);
-                reject(new Error(`FFmpeg exited with code ${code}: ${errorLog.slice(-200)}`));
-            }
-        });
-
-        proc.on('error', (err) => {
-            console.error('[Refine] Spawn error:', err);
-            reject(err);
-        });
+    let errorLog = "";
+    proc.stderr.on("data", (data) => {
+      errorLog += data.toString();
     });
+
+    proc.on("error", (err) => {
+      try {
+        fs.unlinkSync(scriptPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      reject(err);
+    });
+
+    proc.on("close", (code) => {
+      try {
+        fs.unlinkSync(scriptPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+
+      if (code === 0 && fs.existsSync(outputPath)) {
+        resolve(`/videos/${outputFileName}`);
+      } else {
+        console.error("[Refine] FFmpeg failed:", errorLog.slice(-1000));
+        reject(new Error(`Video refinement failed (FFmpeg exit code ${code})`));
+      }
+    });
+  });
+}
+
+/**
+ * Muxes a synthesized narration audio file onto a recorded browser video,
+ * producing an MP4 in public/videos/.
+ */
+export async function muxNarrationAudio(
+  videoUrl: string,
+  audioPath: string
+): Promise<string> {
+  if (!ffmpegPath) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    ffmpegPath = require("@ffmpeg-installer/ffmpeg").path;
+  }
+
+  const inputPath = resolveJobVideoPath(videoUrl);
+  if (!fs.existsSync(inputPath)) {
+    throw new Error(`Recorded video not found: ${inputPath}`);
+  }
+  if (!fs.existsSync(audioPath)) {
+    throw new Error(`Narration audio not found: ${audioPath}`);
+  }
+
+  const inputFileName = path.basename(inputPath);
+  const outputFileName = `narrated-${inputFileName.replace(/\.(webm|mp4)$/i, ".mp4")}`;
+  const outputPath = path.join(VIDEO_DIR, outputFileName);
+
+  return new Promise((resolve, reject) => {
+    const args = [
+      "-i",
+      inputFileName,
+      "-i",
+      audioPath,
+      "-map",
+      "0:v:0",
+      "-map",
+      "1:a:0",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "fast",
+      "-crf",
+      "22",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "192k",
+      "-y",
+      outputFileName,
+    ];
+
+    const proc = spawn(ffmpegPath, args, {
+      cwd: VIDEO_DIR,
+      stdio: "pipe",
+    });
+
+    let errLog = "";
+    proc.stderr.on("data", (d) => {
+      errLog += d.toString();
+    });
+
+    proc.on("error", reject);
+    proc.on("close", (code) => {
+      if (code === 0 && fs.existsSync(outputPath)) {
+        resolve(`/videos/${outputFileName}`);
+      } else {
+        console.error("[Mux] FFmpeg failed:", errLog.slice(-1000));
+        reject(new Error(`Audio muxing failed (FFmpeg exit code ${code})`));
+      }
+    });
+  });
 }
