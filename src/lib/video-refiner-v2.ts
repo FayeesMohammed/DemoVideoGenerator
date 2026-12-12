@@ -39,6 +39,48 @@ try {
   console.warn("FFmpeg binaries not found at module load");
 }
 
+interface FocusWindow {
+  start: number;
+  end: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * Merges overlapping or adjacent zoom windows so zoom never stacks abruptly
+ * and transitions smoothly between focused regions.
+ */
+function buildFocusWindows(actions: BrowserAction[]): FocusWindow[] {
+  const raw = actions
+    .filter(
+      (a) =>
+        a.success !== false &&
+        a.coordinates &&
+        typeof a.timestamp === "number" &&
+        Number.isFinite(a.timestamp)
+    )
+    .map((a) => ({
+      start: Math.max(0, (a.timestamp! - 350) / 1000),
+      end: (a.timestamp! + 2000) / 1000,
+      x: Math.max(0, Math.min(1280, a.coordinates!.x)),
+      y: Math.max(0, Math.min(720, a.coordinates!.y)),
+    }))
+    .sort((a, b) => a.start - b.start);
+
+  const merged: FocusWindow[] = [];
+  for (const win of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev && win.start <= prev.end + 0.3) {
+      prev.end = Math.max(prev.end, win.end);
+      prev.x = Math.round((prev.x + win.x) / 2);
+      prev.y = Math.round((prev.y + win.y) / 2);
+    } else {
+      merged.push({ ...win });
+    }
+  }
+  return merged;
+}
+
 export async function refineVideo(
   videoUrl: string,
   actions: BrowserAction[]
@@ -63,40 +105,48 @@ export async function refineVideo(
   const outputFileName = `refined-${inputFileName.replace(/\.(webm|mp4)$/i, ".mp4")}`;
   const outputPath = path.join(videoDir, outputFileName);
 
-  // Only zoom into verified, successful actions with coordinates & timestamps
-  const zoomableActions = (actions || []).filter(
-    (a) =>
-      a.success !== false &&
-      a.coordinates &&
-      typeof a.timestamp === "number" &&
-      Number.isFinite(a.timestamp)
-  );
+  const windows = buildFocusWindows(actions || []);
 
-  let zOffsets = "";
-  let xOffsets = "";
-  let yOffsets = "";
+  // Build smooth trapezoidal zoom (1.0 -> 1.45 -> 1.0) with 0.35s ease-in/out
+  // and edge-clamped pan coordinates. Normalize input to 30fps BEFORE zoompan
+  // so d=1 preserves exact 1.00x real-time duration!
+  let filterComplex: string;
+  if (windows.length > 0) {
+    const ramp = 0.35;
+    const zoomGain = 0.45;
+    const zTerms: string[] = [];
+    const xTerms: string[] = [];
+    const yTerms: string[] = [];
 
-  for (const action of zoomableActions) {
-    const startT = Math.max(0, (action.timestamp! - 400) / 1000);
-    const endT = (action.timestamp! + 2200) / 1000;
+    for (const w of windows) {
+      const s = w.start.toFixed(2);
+      const e = w.end.toFixed(2);
+      const eRamp = Math.max(w.start + ramp, w.end - ramp).toFixed(2);
 
-    // FFmpeg zoompan uses frame counter `on` (at fps=30 -> on/30 = seconds)
-    // and gte()/lte() functions instead of >= / <= operators.
-    const active = `(gte(on/30,${startT.toFixed(2)})*lte(on/30,${endT.toFixed(2)}))`;
+      // Smooth 0..1 envelope: ramp up, hold 1, ramp down
+      const env = `(gte(on/30,${s})*lte(on/30,${e})*min(1,min((on/30-${s})/${ramp},(${e}-on/30)/${ramp})))`;
+      // Guard against zero-width ramp when window is short
+      const safeEnv =
+        w.end - w.start > ramp * 2
+          ? env
+          : `(gte(on/30,${s})*lte(on/30,${e})*min(1,(on/30-${s})/${ramp})*min(1,(${eRamp}-on/30+${ramp})/${ramp}))`;
 
-    zOffsets += `+${active}`;
+      zTerms.push(`(${zoomGain}*${safeEnv})`);
 
-    const shiftX = Math.round(action.coordinates!.x - 640);
-    const shiftY = Math.round(action.coordinates!.y - 360);
+      const shiftX = Math.round(w.x - 640);
+      const shiftY = Math.round(w.y - 360);
+      xTerms.push(`(${shiftX}*${safeEnv})`);
+      yTerms.push(`(${shiftY}*${safeEnv})`);
+    }
 
-    xOffsets += `+(${shiftX}*${active})`;
-    yOffsets += `+(${shiftY}*${active})`;
+    const zoomExpr = `min(1+${zTerms.join("+")},1.5)`;
+    const xExpr = `max(0,min(iw-iw/zoom,(iw/2)-(iw/zoom/2)+${xTerms.join("+")}))`;
+    const yExpr = `max(0,min(ih-ih/zoom,(ih/2)-(ih/zoom/2)+${yTerms.join("+")}))`;
+
+    filterComplex = `[0:v]fps=30,setpts=PTS-STARTPTS[norm];[norm]zoompan=z='${zoomExpr}':x='${xExpr}':y='${yExpr}':d=1:s=1280x720:fps=30[vout]`;
+  } else {
+    filterComplex = `[0:v]fps=30,setpts=PTS-STARTPTS,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2[vout]`;
   }
-
-  const filterComplex =
-    zoomableActions.length > 0
-      ? `[0:v]zoompan=z='min(1${zOffsets},2)':x='(iw/2)-(iw/zoom/2)${xOffsets}':y='(ih/2)-(ih/zoom/2)${yOffsets}':d=1:s=1280x720:fps=30[vout]`
-      : `[0:v]scale=1280:720,fps=30[vout]`;
 
   const scriptFileName = `filter-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`;
   const scriptPath = path.join(videoDir, scriptFileName);
@@ -115,11 +165,13 @@ export async function refineVideo(
       "-c:v",
       "libx264",
       "-preset",
-      "fast",
+      "veryfast",
       "-crf",
-      "22",
+      "20",
       "-pix_fmt",
       "yuv420p",
+      "-movflags",
+      "+faststart",
       "-c:a",
       "aac",
       "-y",
@@ -164,7 +216,7 @@ export async function refineVideo(
 
 /**
  * Muxes a synthesized narration audio file onto a recorded browser video,
- * producing an MP4 in public/videos/.
+ * normalizing to 30fps CFR and padding video if audio is longer.
  */
 export async function muxNarrationAudio(
   videoUrl: string,
@@ -194,15 +246,19 @@ export async function muxNarrationAudio(
   ]);
   const padSeconds = audioDur > videoDur + 0.1 ? audioDur - videoDur : 0;
 
+  const vfChain =
+    padSeconds > 0
+      ? `fps=30,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=${padSeconds.toFixed(2)}`
+      : `fps=30,setpts=PTS-STARTPTS`;
+
   return new Promise((resolve, reject) => {
     const args = [
       "-i",
       inputFileName,
       "-i",
       audioPath,
-      ...(padSeconds > 0
-        ? ["-vf", `tpad=stop_mode=clone:stop_duration=${padSeconds.toFixed(2)}`]
-        : []),
+      "-vf",
+      vfChain,
       "-map",
       "0:v:0",
       "-map",
@@ -210,11 +266,13 @@ export async function muxNarrationAudio(
       "-c:v",
       "libx264",
       "-preset",
-      "fast",
+      "veryfast",
       "-crf",
-      "22",
+      "20",
       "-pix_fmt",
       "yuv420p",
+      "-movflags",
+      "+faststart",
       "-c:a",
       "aac",
       "-b:a",

@@ -87,10 +87,6 @@ export async function capturePageState(page: Page): Promise<string> {
   });
 }
 
-/**
- * Resolves a Playwright locator with bounded semantic fallback if the primary
- * CSS/Playwright selector is not immediately visible.
- */
 async function resolveLocator(
   page: Page,
   selector: string,
@@ -98,41 +94,79 @@ async function resolveLocator(
 ): Promise<Locator> {
   const primary = page.locator(selector).first();
   try {
-    await primary.waitFor({ state: "visible", timeout: 5000 });
+    await primary.waitFor({ state: "visible", timeout: 4500 });
     return primary;
   } catch {
-    // Bounded semantic fallback using quoted text or description keywords
     const textMatch = selector.match(/:has-text\(["'](.+?)["']\)/i);
     const labelCandidate = textMatch?.[1] || description;
     if (labelCandidate) {
       const byRoleBtn = page
         .getByRole("button", { name: labelCandidate })
         .first();
-      if (await byRoleBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
+      if (await byRoleBtn.isVisible({ timeout: 1200 }).catch(() => false)) {
         return byRoleBtn;
       }
       const byRoleLink = page
         .getByRole("link", { name: labelCandidate })
         .first();
-      if (await byRoleLink.isVisible({ timeout: 1500 }).catch(() => false)) {
+      if (await byRoleLink.isVisible({ timeout: 1200 }).catch(() => false)) {
         return byRoleLink;
       }
       const byText = page.getByText(labelCandidate, { exact: false }).first();
-      if (await byText.isVisible({ timeout: 1500 }).catch(() => false)) {
+      if (await byText.isVisible({ timeout: 1200 }).catch(() => false)) {
         return byText;
       }
     }
-    // Re-throw via primary wait so caller receives a clear selector error
     await primary.waitFor({ state: "visible", timeout: 2000 });
     return primary;
   }
+}
+
+async function withTemporaryHighlight(
+  el: Locator,
+  color: string,
+  fn: () => Promise<void>
+): Promise<void> {
+  const prevShadow = await el
+    .evaluate((node) => {
+      const htmlEl = node as HTMLElement;
+      const old = htmlEl.style.boxShadow;
+      htmlEl.style.transition = "box-shadow 150ms ease";
+      htmlEl.style.boxShadow = `0 0 0 3px ${color}`;
+      return old;
+    })
+    .catch(() => "");
+
+  try {
+    await fn();
+  } finally {
+    await el
+      .evaluate((node, oldShadow) => {
+        (node as HTMLElement).style.boxShadow = oldShadow;
+      }, prevShadow)
+      .catch(() => {});
+  }
+}
+
+async function waitForPageReady(page: Page): Promise<void> {
+  await page.waitForLoadState("networkidle", { timeout: 2500 }).catch(() => {});
+  await page
+    .evaluate(async () => {
+      if (document.fonts?.ready) {
+        await Promise.race([
+          document.fonts.ready,
+          new Promise((r) => setTimeout(r, 1000)),
+        ]);
+      }
+    })
+    .catch(() => {});
 }
 
 export interface AgenticSessionOptions {
   jobId?: string;
   demoPlan?: DemoPlan;
   speechSegments?: SpeechSegment[];
-  targetTotalDuration?: number; // seconds
+  targetTotalDuration?: number;
   onProgress?: (message: string, currentAction?: string) => void;
 }
 
@@ -163,7 +197,8 @@ export async function runAgenticSession(
   let cdpSession: CDPSession | null = null;
   let frameTimer: ReturnType<typeof setInterval> | null = null;
   let latestFrame: Buffer | null = null;
-  let frameCount = 0;
+  const recordedFrames: Array<{ file: string; timeMs: number }> = [];
+  let screencastStartMs = 0;
   const actionsTaken: BrowserAction[] = [];
   const finalVideoName = useCdpScreencast
     ? `video-${sessionKey}.mp4`
@@ -171,15 +206,17 @@ export async function runAgenticSession(
   const finalVideoPath = path.join(videoDir, finalVideoName);
 
   try {
+    const tLaunch = Date.now();
     options.onProgress?.("Launching browser session...");
-
     browser = await launchBrowser();
+    const browserStartupMs = Date.now() - tLaunch;
 
     context = await browser.newContext(
       useCdpScreencast
-        ? { viewport: { width: 1280, height: 720 } }
+        ? { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 }
         : {
             viewport: { width: 1280, height: 720 },
+            deviceScaleFactor: 1,
             recordVideo: {
               dir: jobTempDir,
               size: { width: 1280, height: 720 },
@@ -187,7 +224,6 @@ export async function runAgenticSession(
           }
     );
 
-    // SSRF protection for all outgoing requests & redirects
     await context.route("**/*", async (route) => {
       const reqUrl = route.request().url();
       if (reqUrl.startsWith("http://") || reqUrl.startsWith("https://")) {
@@ -203,48 +239,19 @@ export async function runAgenticSession(
 
     page = await context.newPage();
 
-    if (useCdpScreencast) {
-      cdpSession = await context.newCDPSession(page);
-      cdpSession.on("Page.screencastFrame", async (ev) => {
-        latestFrame = Buffer.from(ev.data, "base64");
-        await cdpSession
-          ?.send("Page.screencastFrameAck", { sessionId: ev.sessionId })
-          .catch(() => {});
-      });
-      await cdpSession.send("Page.startScreencast", {
-        format: "jpeg",
-        quality: 80,
-        maxWidth: 1280,
-        maxHeight: 720,
-        everyNthFrame: 1,
-      });
-      frameTimer = setInterval(() => {
-        if (!latestFrame) return;
-        const frameFile = path.join(
-          jobTempDir,
-          `frame-${String(frameCount++).padStart(5, "0")}.jpg`
-        );
-        try {
-          fs.writeFileSync(frameFile, latestFrame);
-        } catch {
-          // Ignore write failure if cleaning up
-        }
-      }, 100);
-    }
-
+    const tLoad = Date.now();
     options.onProgress?.("Navigating to target website...");
     await page.goto(parsedUrl.toString(), {
       waitUntil: "domcontentloaded",
-      timeout: 30000,
+      timeout: 25000,
     });
-    // Condition-based readiness instead of fixed 3000ms wait
-    await page.waitForLoadState("networkidle", { timeout: 3500 }).catch(() => {});
+    await waitForPageReady(page);
+    const pageLoadMs = Date.now() - tLoad;
 
     if (isJobCancelled(options.jobId)) {
       throw new Error("Demonstration cancelled by user.");
     }
 
-    // Determine actions: from approved DemoPlan, SpeechSegments, or script planner
     let plannedActions: BrowserAction[] = [];
     if (options.demoPlan) {
       plannedActions = options.demoPlan.steps.flatMap((step) => step.actions);
@@ -271,6 +278,47 @@ export async function runAgenticSession(
       throw new Error("No valid browser actions were generated for execution.");
     }
 
+    // Start CDP screencast AFTER page is loaded and plan is ready (avoids blank/loading frames)
+    if (useCdpScreencast) {
+      screencastStartMs = Date.now();
+      cdpSession = await context.newCDPSession(page);
+      cdpSession.on("Page.screencastFrame", async (ev) => {
+        latestFrame = Buffer.from(ev.data, "base64");
+        await cdpSession
+          ?.send("Page.screencastFrameAck", { sessionId: ev.sessionId })
+          .catch(() => {});
+      });
+      await cdpSession.send("Page.startScreencast", {
+        format: "jpeg",
+        quality: 85,
+        maxWidth: 1280,
+        maxHeight: 720,
+        everyNthFrame: 1,
+      });
+
+      // Capture initial frame immediately
+      const initShot = await page.screenshot({ type: "jpeg", quality: 85 }).catch(() => null);
+      if (initShot) latestFrame = initShot;
+
+      frameTimer = setInterval(() => {
+        if (!latestFrame) return;
+        const idx = recordedFrames.length;
+        const frameFile = path.join(
+          jobTempDir,
+          `frame-${String(idx).padStart(5, "0")}.jpg`
+        );
+        try {
+          fs.writeFileSync(frameFile, latestFrame);
+          recordedFrames.push({
+            file: frameFile,
+            timeMs: Date.now() - screencastStartMs,
+          });
+        } catch {
+          // Ignore write errors during cleanup
+        }
+      }, 50); // 20fps sampling -> exact duration via ffconcat -> normalized to 30fps CFR
+    }
+
     const startTime = Date.now();
     let consecutiveFailures = 0;
 
@@ -286,7 +334,6 @@ export async function runAgenticSession(
 
       const action: BrowserAction = { ...rawAction };
 
-      // Synchronize with targetStartTime when executing Speech Script Mode
       if (typeof action.targetStartTime === "number" && action.targetStartTime > 0) {
         const targetMs = Math.min(action.targetStartTime * 1000, MAX_EXECUTION_MS - 2000);
         const elapsedMs = Date.now() - startTime;
@@ -313,6 +360,7 @@ export async function runAgenticSession(
               throw new Error("Blocked potentially destructive or financial action.");
             }
             const el = await resolveLocator(page, action.selector, action.description);
+            await el.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
             const box = await el.boundingBox();
             if (box) {
               action.coordinates = {
@@ -320,17 +368,17 @@ export async function runAgenticSession(
                 y: box.y + box.height / 2,
               };
             }
-            await el.evaluate((node) => {
-              (node as HTMLElement).style.outline = "2px solid #ef4444";
-            }).catch(() => {});
-            await page.waitForTimeout(250);
-            const urlBefore = page.url();
-            await el.click({ timeout: 5000 });
-            // Wait briefly for navigation or DOM settle
+            const activePage = page;
+            const urlBefore = activePage.url();
+            await withTemporaryHighlight(el, "rgba(233, 149, 36, 0.85)", async () => {
+              await activePage.waitForTimeout(180);
+              await el.click({ timeout: 5000 });
+            });
             if (page.url() !== urlBefore) {
               await page.waitForLoadState("domcontentloaded", { timeout: 5000 }).catch(() => {});
+              await waitForPageReady(page);
             } else {
-              await page.waitForTimeout(400);
+              await page.waitForTimeout(250);
             }
             break;
           }
@@ -340,6 +388,7 @@ export async function runAgenticSession(
               throw new Error("Missing selector or value for type");
             }
             const el = await resolveLocator(page, action.selector, action.description);
+            await el.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
             const box = await el.boundingBox();
             if (box) {
               action.coordinates = {
@@ -347,17 +396,23 @@ export async function runAgenticSession(
                 y: box.y + box.height / 2,
               };
             }
-            await el.evaluate((node) => {
-              (node as HTMLElement).style.outline = "2px solid #3b82f6";
-            }).catch(() => {});
-            await el.fill(action.value, { timeout: 5000 });
-            await page.waitForTimeout(300);
+            await withTemporaryHighlight(el, "rgba(245, 166, 35, 0.85)", async () => {
+              await el.fill(action.value!, { timeout: 5000 });
+              const currentVal = await el.inputValue().catch(() => action.value);
+              if (currentVal !== action.value) {
+                await el.click({ timeout: 2000 });
+                await el.fill("", { timeout: 2000 });
+                await el.pressSequentially(action.value!, { delay: 20 });
+              }
+            });
+            await page.waitForTimeout(200);
             break;
           }
 
           case "hover": {
             if (!action.selector) throw new Error("Missing selector for hover");
             const el = await resolveLocator(page, action.selector, action.description);
+            await el.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
             const box = await el.boundingBox();
             if (box) {
               action.coordinates = {
@@ -366,7 +421,7 @@ export async function runAgenticSession(
               };
             }
             await el.hover({ timeout: 4000 });
-            await page.waitForTimeout(350);
+            await page.waitForTimeout(250);
             break;
           }
 
@@ -375,6 +430,7 @@ export async function runAgenticSession(
               throw new Error("Missing selector or value for select");
             }
             const el = await resolveLocator(page, action.selector, action.description);
+            await el.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
             const box = await el.boundingBox();
             if (box) {
               action.coordinates = {
@@ -383,7 +439,7 @@ export async function runAgenticSession(
               };
             }
             await el.selectOption(action.value, { timeout: 5000 });
-            await page.waitForTimeout(300);
+            await page.waitForTimeout(250);
             break;
           }
 
@@ -395,7 +451,7 @@ export async function runAgenticSession(
             } else {
               await page.keyboard.press(action.value);
             }
-            await page.waitForTimeout(350);
+            await page.waitForTimeout(250);
             break;
           }
 
@@ -409,16 +465,20 @@ export async function runAgenticSession(
                 window.scrollTo({ top: 0, behavior: "smooth" })
               );
             } else if (action.value === "up") {
-              await page.mouse.wheel(0, -500);
+              await page.evaluate(() =>
+                window.scrollBy({ top: -480, behavior: "smooth" })
+              );
             } else {
-              await page.mouse.wheel(0, 500);
+              await page.evaluate(() =>
+                window.scrollBy({ top: 480, behavior: "smooth" })
+              );
             }
             await page.waitForTimeout(450);
             break;
           }
 
           case "wait": {
-            const ms = Math.min(Math.max(parseInt(action.value || "1000", 10), 100), 10000);
+            const ms = Math.min(Math.max(parseInt(action.value || "800", 10), 100), 10000);
             await page.waitForTimeout(ms);
             break;
           }
@@ -430,13 +490,13 @@ export async function runAgenticSession(
               waitUntil: "domcontentloaded",
               timeout: 20000,
             });
-            await page.waitForLoadState("networkidle", { timeout: 2500 }).catch(() => {});
+            await waitForPageReady(page);
             break;
           }
 
           case "extract":
           case "screenshot": {
-            await page.waitForTimeout(250);
+            await page.waitForTimeout(200);
             break;
           }
         }
@@ -458,20 +518,21 @@ export async function runAgenticSession(
         actionsTaken.push(action);
         consecutiveFailures += 1;
 
-        // Avoid blindly continuing after repeated critical failures
         if (consecutiveFailures >= 3) {
-          throw new Error(`Execution aborted after ${consecutiveFailures} consecutive action failures: ${message}`);
+          throw new Error(
+            `Execution aborted after ${consecutiveFailures} consecutive action failures: ${message}`
+          );
         }
       }
     }
 
-    // Ensure recording covers target narration duration or brief settle wait
     const elapsedTotal = Date.now() - startTime;
     const minEndMs = options.targetTotalDuration
-      ? Math.min(options.targetTotalDuration * 1000 + 500, MAX_EXECUTION_MS)
+      ? Math.min(options.targetTotalDuration * 1000 + 300, MAX_EXECUTION_MS)
       : 0;
-    const remainingMs = Math.max(1500, minEndMs - elapsedTotal);
+    const remainingMs = Math.max(1000, minEndMs - elapsedTotal);
     await page.waitForTimeout(remainingMs);
+    const automationMs = Date.now() - startTime;
 
     if (useCdpScreencast) {
       if (frameTimer) {
@@ -481,34 +542,58 @@ export async function runAgenticSession(
       if (cdpSession) {
         await cdpSession.send("Page.stopScreencast").catch(() => {});
       }
-      if (frameCount === 0 && page) {
-        const shot = await page.screenshot({ type: "jpeg", quality: 80 }).catch(() => null);
+      if (recordedFrames.length === 0 && page) {
+        const shot = await page.screenshot({ type: "jpeg", quality: 85 }).catch(() => null);
         if (shot) {
-          fs.writeFileSync(path.join(jobTempDir, "frame-00000.jpg"), shot);
-          frameCount = 1;
+          const f = path.join(jobTempDir, "frame-00000.jpg");
+          fs.writeFileSync(f, shot);
+          recordedFrames.push({ file: f, timeMs: 0 });
         }
       }
       await context.close();
       context = null;
 
-      if (frameCount > 0) {
+      if (recordedFrames.length > 0) {
+        const endTimeMs = Math.max(
+          Date.now() - screencastStartMs,
+          recordedFrames[recordedFrames.length - 1].timeMs + 50
+        );
+        const concatLines: string[] = ["ffconcat version 1.0"];
+        for (let i = 0; i < recordedFrames.length; i++) {
+          const nextTime =
+            i + 1 < recordedFrames.length ? recordedFrames[i + 1].timeMs : endTimeMs;
+          const durSec = Math.max(0.033, (nextTime - recordedFrames[i].timeMs) / 1000);
+          concatLines.push(`file '${recordedFrames[i].file.replace(/\\/g, "/")}'`);
+          concatLines.push(`duration ${durSec.toFixed(4)}`);
+        }
+        concatLines.push(
+          `file '${recordedFrames[recordedFrames.length - 1].file.replace(/\\/g, "/")}'`
+        );
+
+        const concatPath = path.join(jobTempDir, "frames.ffconcat");
+        fs.writeFileSync(concatPath, concatLines.join("\n"), "utf8");
+
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const ffmpegPath: string = require("@ffmpeg-installer/ffmpeg").path;
         await execFileAsync(ffmpegPath, [
-          "-framerate",
-          "10",
+          "-f",
+          "concat",
+          "-safe",
+          "0",
           "-i",
-          path.join(jobTempDir, "frame-%05d.jpg"),
+          concatPath,
           "-vf",
-          "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+          "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,fps=30",
           "-c:v",
           "libx264",
           "-preset",
-          "ultrafast",
+          "veryfast",
           "-crf",
-          "24",
+          "20",
           "-pix_fmt",
           "yuv420p",
+          "-movflags",
+          "+faststart",
           "-y",
           finalVideoPath,
         ]);
@@ -522,6 +607,10 @@ export async function runAgenticSession(
         await videoHandle.saveAs(finalVideoPath);
       }
     }
+
+    console.log(
+      `[Perf] startup=${browserStartupMs}ms load=${pageLoadMs}ms automation=${automationMs}ms`
+    );
   } finally {
     if (frameTimer) clearInterval(frameTimer);
     if (context) await context.close().catch(() => {});

@@ -327,80 +327,53 @@ async def process_narration_job(
 
         # If audio is longer than video, extend last video frame with tpad so narration is never cut off
         pad_seconds = max(0.0, total_audio_duration - vid_dur)
-        if pad_seconds > 0.1:
-            cmd = [
-                ffmpeg_exe,
-                "-i",
-                video_path,
-                "-i",
-                master_wav_path,
-                "-vf",
-                f"tpad=stop_mode=clone:stop_duration={pad_seconds:.2f}",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "22",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-map",
-                "0:v:0",
-                "-map",
-                "1:a:0",
-                "-y",
-                final_video_path,
-            ]
-        elif vid_codec == "h264" and video_path.lower().endswith(".mp4"):
-            cmd = [
-                ffmpeg_exe,
-                "-i",
-                video_path,
-                "-i",
-                master_wav_path,
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-map",
-                "0:v:0",
-                "-map",
-                "1:a:0",
-                "-y",
-                final_video_path,
-            ]
+        can_copy_video = (
+            pad_seconds <= 0.1
+            and vid_codec == "h264"
+            and video_path.lower().endswith(".mp4")
+        )
+
+        if can_copy_video:
+            video_args = ["-c:v", "copy"]
         else:
-            cmd = [
-                ffmpeg_exe,
-                "-i",
-                video_path,
-                "-i",
-                master_wav_path,
+            vf = (
+                f"fps=30,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={pad_seconds:.2f}"
+                if pad_seconds > 0.1
+                else "fps=30,setpts=PTS-STARTPTS"
+            )
+            video_args = [
+                "-vf",
+                vf,
                 "-c:v",
                 "libx264",
                 "-preset",
-                "fast",
+                "veryfast",
                 "-crf",
-                "22",
+                "20",
                 "-pix_fmt",
                 "yuv420p",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-map",
-                "0:v:0",
-                "-map",
-                "1:a:0",
-                "-y",
-                final_video_path,
             ]
+
+        cmd = [
+            ffmpeg_exe,
+            "-i",
+            video_path,
+            "-i",
+            master_wav_path,
+            *video_args,
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-y",
+            final_video_path,
+        ]
 
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if res.returncode != 0 or not os.path.exists(final_video_path):

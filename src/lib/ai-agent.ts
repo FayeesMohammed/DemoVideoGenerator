@@ -70,7 +70,12 @@ export async function callGeminiJson<T>(prompt: string): Promise<T> {
 
 function normalizeActionArray(raw: unknown): unknown[] {
   if (Array.isArray(raw)) return raw;
-  if (raw && typeof raw === "object") return [raw];
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj.actions)) return obj.actions;
+    if (Array.isArray(obj.steps)) return obj.steps;
+    return [raw];
+  }
   return [];
 }
 
