@@ -770,17 +770,17 @@ export default function Home() {
   return (
     <main className="min-h-screen bg-[#FFFCF6] text-[#392A1C] selection:bg-[#FFD166]/40 overflow-x-hidden">
       {/* Header */}
-      <header className="sticky top-0 w-full z-40 border-b border-[#D96B22] bg-[#E99524] shadow-sm">
+      <header className="sticky top-0 w-full z-40 border-b border-[#E4D7C5] bg-[#F7EFE3]/95 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
-            <div className="size-9 rounded-xl bg-white/20 border border-white/30 flex items-center justify-center shrink-0">
+            <div className="size-9 rounded-xl orange-cta flex items-center justify-center shrink-0">
               <Play className="fill-white text-white size-4 ml-0.5" />
             </div>
-            <span className="font-bold text-lg tracking-tight text-white">
-              AutoDemo<span className="text-[#FFF0CC]">.ai</span>
+            <span className="font-bold text-lg tracking-tight text-[#392A1C]">
+              AutoDemo<span className="text-[#E99524]">.ai</span>
             </span>
           </div>
-          <div className="hidden sm:flex items-center gap-2 text-xs font-medium text-[#392A1C] bg-[#FFF0CC] border border-[#D96B22] px-3 py-1.5 rounded-full">
+          <div className="hidden sm:flex items-center gap-2 text-xs font-medium text-[#806C55] bg-[#FFF0CC]/70 border border-[#E99524] px-3 py-1.5 rounded-full">
             <Sparkles className="size-3.5 text-[#D96B22]" />
             <span>AI Website Demonstration Studio</span>
           </div>
