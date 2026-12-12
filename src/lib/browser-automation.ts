@@ -1,7 +1,8 @@
-import { chromium, Browser, Page, BrowserContext, Locator } from "playwright";
+import { Browser, Page, BrowserContext, Locator } from "playwright";
 import path from "path";
 import fs from "fs";
 import { generateScriptActions, generateSpeechSyncActions } from "./ai-agent";
+import { launchBrowser } from "./browser-launcher";
 import { BrowserAction, DemoPlan, SpeechSegment } from "./demo-types";
 import { isJobCancelled, markJobActionCompleted, updateJob } from "./job-manager";
 import {
@@ -161,10 +162,7 @@ export async function runAgenticSession(
   try {
     options.onProgress?.("Launching browser session...");
 
-    browser = await chromium.launch({
-      headless: true,
-      args: ["--no-sandbox", "--disable-setuid-sandbox"],
-    });
+    browser = await launchBrowser();
 
     context = await browser.newContext({
       viewport: { width: 1280, height: 720 },

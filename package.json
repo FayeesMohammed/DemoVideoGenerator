@@ -13,6 +13,7 @@
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@ffprobe-installer/ffprobe": "^2.1.2",
     "@google/generative-ai": "^0.24.1",
+    "@sparticuz/chromium": "^158.0.1",
     "clsx": "^2.1.1",
     "dotenv": "^17.2.3",
     "fluent-ffmpeg": "^2.1.3",

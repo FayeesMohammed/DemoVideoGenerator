@@ -1,5 +1,6 @@
-import { chromium, Browser, BrowserContext, Page } from "playwright";
+import { Browser, BrowserContext, Page } from "playwright";
 import { callGeminiJson } from "./ai-agent";
+import { launchBrowser } from "./browser-launcher";
 import {
   Functionality,
   FunctionalityVerification,
@@ -182,10 +183,7 @@ export async function verifyFunctionalities(
 
   try {
     onProgress?.("Inspecting website...");
-    browser = await chromium.launch({
-      headless: true,
-      args: ["--no-sandbox", "--disable-setuid-sandbox"],
-    });
+    browser = await launchBrowser();
 
     context = await browser.newContext({
       viewport: { width: 1280, height: 720 },
