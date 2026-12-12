@@ -780,7 +780,7 @@ export default function Home() {
               AutoDemo<span className="text-[#E99524]">.ai</span>
             </span>
           </div>
-          <div className="hidden sm:flex items-center gap-2 text-xs font-medium text-[#806C55] bg-[#FFF0CC]/70 border border-[#FFD166]/60 px-3 py-1.5 rounded-full">
+          <div className="hidden sm:flex items-center gap-2 text-xs font-medium text-[#806C55] bg-[#FFF0CC]/70 border border-[#E99524] px-3 py-1.5 rounded-full">
             <Sparkles className="size-3.5 text-[#D96B22]" />
             <span>AI Website Demonstration Studio</span>
           </div>
