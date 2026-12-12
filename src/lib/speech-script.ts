@@ -144,12 +144,21 @@ export function validateSpeechSegments(
 
 async function synthesizeSingleWavWindows(
   text: string,
-  outWavPath: string
+  outWavPath: string,
+  voice?: string
 ): Promise<void> {
   const b64Text = Buffer.from(text, "utf8").toString("base64");
+  const isFemale =
+    voice &&
+    /(jenny|sonia|aria|natasha|female)/i.test(voice);
+  const genderHint = isFemale
+    ? "try { $synth.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Female) } catch {}"
+    : "try { $synth.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Male) } catch {}";
+
   const psScript = [
     "Add-Type -AssemblyName System.Speech",
     "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer",
+    genderHint,
     `$text = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64Text}'))`,
     `$synth.SetOutputToWaveFile('${outWavPath.replace(/'/g, "''")}')`,
     "$synth.Speak($text)",
@@ -200,7 +209,8 @@ async function runFfmpeg(args: string[]): Promise<void> {
  */
 export async function synthesizeSpeechSegments(
   segments: SpeechSegment[],
-  jobId: string
+  jobId: string,
+  voice?: string
 ): Promise<{
   combinedAudioPath: string;
   totalDuration: number;
@@ -217,7 +227,7 @@ export async function synthesizeSpeechSegments(
     const rawWav = path.join(workDir, `seg-${i}-raw.wav`);
     const fitWav = path.join(workDir, `seg-${i}-fit.wav`);
 
-    await synthesizeSingleWavWindows(seg.text, rawWav);
+    await synthesizeSingleWavWindows(seg.text, rawWav, voice);
     const actualDuration = await getAudioDurationSeconds(rawWav);
     const targetWindow = seg.endTime - seg.startTime;
 

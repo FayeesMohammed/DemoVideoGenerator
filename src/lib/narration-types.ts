@@ -7,12 +7,14 @@ export interface NarrationVoiceOption {
 }
 
 export const EDGE_VOICES: NarrationVoiceOption[] = [
-  { id: "en-US-GuyNeural", label: "Guy (US Male - Neural)", provider: "edge" },
-  { id: "en-US-JennyNeural", label: "Jenny (US Female - Neural)", provider: "edge" },
-  { id: "en-US-AriaNeural", label: "Aria (US Expressive - Neural)", provider: "edge" },
-  { id: "en-GB-RyanNeural", label: "Ryan (UK Male - Neural)", provider: "edge" },
-  { id: "en-GB-SoniaNeural", label: "Sonia (UK Female - Neural)", provider: "edge" },
-  { id: "en-AU-NatashaNeural", label: "Natasha (AU Female - Neural)", provider: "edge" },
+  { id: "en-US-GuyNeural", label: "Guy (US Male - Natural & Engaging)", provider: "edge" },
+  { id: "en-US-ChristopherNeural", label: "Christopher (US Male - Clear & Crisp)", provider: "edge" },
+  { id: "en-GB-RyanNeural", label: "Ryan (British Male - Smooth Narrator)", provider: "edge" },
+  { id: "en-US-JennyNeural", label: "Jenny (US Female - Warm & Expressive)", provider: "edge" },
+  { id: "en-GB-SoniaNeural", label: "Sonia (British Female - Professional)", provider: "edge" },
+  { id: "en-AU-WilliamNeural", label: "William (Australian Male)", provider: "edge" },
+  { id: "en-US-AriaNeural", label: "Aria (US Female - Expressive)", provider: "edge" },
+  { id: "en-AU-NatashaNeural", label: "Natasha (Australian Female)", provider: "edge" },
 ];
 
 export interface NarrationSegmentMeta {

@@ -1,8 +1,31 @@
 import path from "path";
 import fs from "fs";
-import { spawn } from "child_process";
+import { execFile, spawn } from "child_process";
+import { promisify } from "util";
 import { BrowserAction } from "./demo-types";
 import { resolveJobVideoPath } from "./security";
+
+const execFileAsync = promisify(execFile);
+
+async function probeMediaDuration(filePath: string): Promise<number> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ffprobePath: string = require("@ffprobe-installer/ffprobe").path;
+    const { stdout } = await execFileAsync(ffprobePath, [
+      "-v",
+      "error",
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "default=noprint_wrappers=1:nokey=1",
+      filePath,
+    ]);
+    const val = parseFloat(stdout.trim());
+    return Number.isFinite(val) ? val : 0;
+  } catch {
+    return 0;
+  }
+}
 
 let ffmpegPath: string;
 
@@ -165,12 +188,21 @@ export async function muxNarrationAudio(
   const outputFileName = `narrated-${inputFileName.replace(/\.(webm|mp4)$/i, ".mp4")}`;
   const outputPath = path.join(VIDEO_DIR, outputFileName);
 
+  const [videoDur, audioDur] = await Promise.all([
+    probeMediaDuration(inputPath),
+    probeMediaDuration(audioPath),
+  ]);
+  const padSeconds = audioDur > videoDur + 0.1 ? audioDur - videoDur : 0;
+
   return new Promise((resolve, reject) => {
     const args = [
       "-i",
       inputFileName,
       "-i",
       audioPath,
+      ...(padSeconds > 0
+        ? ["-vf", `tpad=stop_mode=clone:stop_duration=${padSeconds.toFixed(2)}`]
+        : []),
       "-map",
       "0:v:0",
       "-map",

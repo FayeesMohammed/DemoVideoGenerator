@@ -34,6 +34,7 @@ export async function GET(req: NextRequest) {
         statusMessage: initialJob.statusMessage,
         currentAction: initialJob.currentAction,
         completedActions: initialJob.completedActions,
+        generatedSpeechScript: initialJob.generatedSpeechScript,
       });
 
       const unsubscribe = subscribeToJob(jobId, (job) => {
@@ -43,6 +44,7 @@ export async function GET(req: NextRequest) {
           statusMessage: job.statusMessage,
           currentAction: job.currentAction,
           completedActions: job.completedActions,
+          generatedSpeechScript: job.generatedSpeechScript,
         });
 
         if (

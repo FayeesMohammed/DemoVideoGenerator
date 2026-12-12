@@ -1,17 +1,32 @@
+
 services:
   - type: web
-    name: autodemo-python-media-service
-    runtime: docker
+    name: autodemo-python-service
+    runtime: python
     rootDir: python-service
-    dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: free
+
+    buildCommand: pip install -r requirements.txt
+
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+
     healthCheckPath: /health
+
     envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+
       - key: PYTHON_MEDIA_SERVICE_SECRET
-        generateValue: true
-      - key: MAX_CONCURRENT_JOBS
-        value: "4"
-      - key: MAX_UPLOAD_BYTES
-        value: "209715200"
+        sync: false
+
       - key: ELEVENLABS_API_KEY
         sync: false
+
+      - key: MAX_CONCURRENT_JOBS
+        value: 4
+
+      - key: MAX_UPLOAD_BYTES
+        value: 209715200
+
+      - key: MEDIA_JOBS_DIR
+        value: /tmp/autodemo-media-jobs

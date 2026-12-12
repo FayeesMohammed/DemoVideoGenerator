@@ -91,6 +91,7 @@ export type JobStatus =
   | "verifying_functionalities"
   | "waiting_for_confirmation"
   | "generating_plan"
+  | "generating_speech_script"
   | "synthesizing_speech"
   | "executing_actions"
   | "recording_video"
@@ -111,6 +112,7 @@ export interface DemoJob {
   reportAnalysis?: ReportAnalysisResult;
   verificationResults?: FunctionalityVerification[];
   demoPlan?: DemoPlan;
+  generatedSpeechScript?: string;
   actionsTaken?: BrowserAction[];
   rawVideoUrl?: string;
   refinedVideoUrl?: string;

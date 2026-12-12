@@ -3,23 +3,20 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowUp,
   CheckCircle2,
+  ClipboardList,
   Download,
-  ExternalLink,
   FileText,
+  Globe,
   HelpCircle,
   Loader2,
   Mic,
   Play,
-  Plus,
-  ScrollText,
   Sparkles,
   StopCircle,
-  Trash2,
   Volume2,
   Wand2,
+  X,
   XCircle,
 } from "lucide-react";
 import clsx from "clsx";
@@ -138,6 +135,12 @@ function parsePastedSpeechClient(raw: string): SpeechSegment[] {
 export default function Home() {
   // Mode & inputs
   const [demoMode, setDemoMode] = useState<DemoMode>("script");
+  const [scriptSpeechEnabled, setScriptSpeechEnabled] = useState(false);
+  const [reportAudioEnabled, setReportAudioEnabled] = useState(false);
+  const [showReportVoiceSettings, setShowReportVoiceSettings] = useState(false);
+  const [generatedReportSpeechScript, setGeneratedReportSpeechScript] =
+    useState<string | null>(null);
+  const [showGeneratedScript, setShowGeneratedScript] = useState(false);
   const [url, setUrl] = useState("");
   const [instructions, setInstructions] = useState("");
   const [scriptContent, setScriptContent] = useState("");
@@ -152,7 +155,6 @@ export default function Home() {
     },
   ]);
   const [pastedSpeechScript, setPastedSpeechScript] = useState("");
-  const [showPasteSpeech, setShowPasteSpeech] = useState(false);
 
   // Execution & progress states
   const [loading, setLoading] = useState(false);
@@ -236,6 +238,9 @@ export default function Home() {
         if (Array.isArray(data.completedActions)) {
           setCompletedActions(data.completedActions);
         }
+        if (data.generatedSpeechScript) {
+          setGeneratedReportSpeechScript(data.generatedSpeechScript);
+        }
         if (
           data.status === "completed" ||
           data.status === "failed" ||
@@ -268,6 +273,8 @@ export default function Home() {
     setCompletedActions([]);
     setJobId(null);
     setShowNarrationPanel(false);
+    setGeneratedReportSpeechScript(null);
+    setShowGeneratedScript(false);
     setNarrationSegments([]);
     setMasterAudioUrl(null);
     setRemoteNarrationJobId(null);
@@ -288,6 +295,12 @@ export default function Home() {
           url,
           mode: "report",
           jobId: activeJobId,
+          includeAudio: reportAudioEnabled,
+          voice: narrationVoice,
+          speakingSpeed: narrationSpeed,
+          ttsProvider: narrationProvider,
+          elevenlabsVoiceId:
+            narrationProvider === "elevenlabs" ? elevenlabsVoiceId : undefined,
         }),
       });
 
@@ -299,7 +312,13 @@ export default function Home() {
       setVideoUrl(data.videoUrl);
       setActions(data.actions || []);
       if (data.demoPlan) setDemoPlan(data.demoPlan);
-      setStatusMessage("Video ready.");
+      if (data.generatedSpeechScript) {
+        setGeneratedReportSpeechScript(data.generatedSpeechScript);
+        if (!reportAudioEnabled) {
+          setShowGeneratedScript(true);
+        }
+      }
+      setStatusMessage("Completed.");
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Video generation failed.";
       setError(msg);
@@ -409,23 +428,24 @@ export default function Home() {
     }
   };
 
+  const handleSpeechScriptChange = (value: string) => {
+    setPastedSpeechScript(value);
+    const parsed = parsePastedSpeechClient(value);
+    setSpeechSegments(parsed);
+  };
+
   const handleSpeechSubmit = async () => {
-    if (speechSegments.length === 0) {
-      setError("Please add at least one narration segment.");
+    const parsed = parsePastedSpeechClient(pastedSpeechScript);
+    const segmentsToUse = parsed.length > 0 ? parsed : speechSegments;
+
+    if (segmentsToUse.length === 0) {
+      setError(
+        "Could not detect any timestamped segments. Format like '0:00 - 0:06' followed by narration text."
+      );
       return;
     }
-    for (let i = 0; i < speechSegments.length; i++) {
-      const seg = speechSegments[i];
-      if (!seg.text.trim()) {
-        setError(`Segment ${i + 1} cannot have empty speech text.`);
-        return;
-      }
-      if (seg.endTime <= seg.startTime) {
-        setError(`Segment ${i + 1} end time must be greater than start time.`);
-        return;
-      }
-    }
 
+    setSpeechSegments(segmentsToUse);
     resetRunOutputs();
     setLoading(true);
     setStatusMessage("Synthesizing speech & recording synchronized demo...");
@@ -437,7 +457,9 @@ export default function Home() {
         body: JSON.stringify({
           url,
           mode: "speech",
-          segments: speechSegments,
+          segments: segmentsToUse,
+          rawScript: pastedSpeechScript,
+          voice: narrationVoice,
         }),
       });
 
@@ -468,64 +490,14 @@ export default function Home() {
     }
   };
 
-  const addSpeechSegment = () => {
-    const lastEnd =
-      speechSegments.length > 0
-        ? speechSegments[speechSegments.length - 1].endTime
-        : 0;
-    setSpeechSegments((prev) => [
-      ...prev,
-      {
-        id: `seg-${Date.now()}`,
-        startTime: lastEnd,
-        endTime: lastEnd + 8,
-        text: "",
-        functionality: "",
-      },
-    ]);
-  };
-
-  const updateSpeechSegment = (
-    id: string,
-    patch: Partial<SpeechSegment>
-  ) => {
-    setSpeechSegments((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, ...patch } : s))
-    );
-  };
-
-  const deleteSpeechSegment = (id: string) => {
-    setSpeechSegments((prev) => prev.filter((s) => s.id !== id));
-  };
-
-  const moveSpeechSegment = (index: number, direction: -1 | 1) => {
-    const target = index + direction;
-    if (target < 0 || target >= speechSegments.length) return;
-    setSpeechSegments((prev) => {
-      const copy = [...prev];
-      const [item] = copy.splice(index, 1);
-      copy.splice(target, 0, item);
-      return copy;
-    });
-  };
-
-  const handleParsePastedSpeech = () => {
-    const parsed = parsePastedSpeechClient(pastedSpeechScript);
-    if (parsed.length === 0) {
-      setError(
-        "Could not parse any timestamped segments. Use format like '00:00 - 00:08' followed by narration text."
-      );
-      return;
-    }
-    setError(null);
-    setSpeechSegments(parsed);
-    setShowPasteSpeech(false);
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (demoMode === "script") {
-      await handleScriptSubmit();
+      if (scriptSpeechEnabled) {
+        await handleSpeechSubmit();
+      } else {
+        await handleScriptSubmit();
+      }
     } else if (demoMode === "report") {
       await handleReportSubmit();
     } else {
@@ -746,56 +718,87 @@ export default function Home() {
   const presentCount = verificationResults.filter(
     (v) => v.status === "present"
   ).length;
+  const scriptWordCount = scriptContent.trim()
+    ? scriptContent.trim().split(/\s+/).length
+    : 0;
+  const reportWordCount = reportContent.trim()
+    ? reportContent.trim().split(/\s+/).length
+    : 0;
+  const totalSpeechDuration =
+    speechSegments.length > 0
+      ? Math.max(...speechSegments.map((s) => s.endTime))
+      : 0;
 
   return (
-    <main className="min-h-screen bg-[radial-gradient(ellipse_at_top,var(--tw-gradient-stops))] from-slate-900 via-slate-950 to-black text-white selection:bg-blue-500/30">
+    <main className="min-h-screen bg-[#FFFCF6] text-[#392A1C] selection:bg-[#FFD166]/40 overflow-x-hidden">
       {/* Header */}
-      <header className="fixed top-0 w-full z-40 border-b border-white/5 bg-slate-950/60 backdrop-blur-md">
-        <div className="container mx-auto px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="size-8 rounded-lg bg-blue-600 flex items-center justify-center glow">
-              <Play className="fill-white size-4" />
+      <header className="sticky top-0 w-full z-40 border-b border-[#EEE5D9] bg-white/95 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <div className="size-9 rounded-xl orange-cta flex items-center justify-center shrink-0">
+              <Play className="fill-white text-white size-4 ml-0.5" />
             </div>
-            <span className="font-bold text-lg tracking-tight">
-              AutoDemo<span className="text-blue-500">.ai</span>
+            <span className="font-bold text-lg tracking-tight text-[#392A1C]">
+              AutoDemo<span className="text-[#E99524]">.ai</span>
             </span>
           </div>
-          <div className="text-sm text-slate-400">
-            Dual-Mode Demonstration Engine • Gemini & Playwright
+          <div className="hidden sm:flex items-center gap-2 text-xs font-medium text-[#806C55] bg-[#FFF0CC]/70 border border-[#FFD166]/60 px-3 py-1.5 rounded-full">
+            <Sparkles className="size-3.5 text-[#D96B22]" />
+            <span>AI Website Demonstration Studio</span>
           </div>
         </div>
       </header>
 
-      <div className="container mx-auto px-6 pt-28 pb-20">
-        {/* Hero */}
-        <div className="max-w-3xl mx-auto text-center mb-12 space-y-5">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-sm font-medium">
-            <Sparkles className="size-3" />
-            <span>Script-Based & Report-Verified Video Generation</span>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-8 pb-16">
+        {/* Compact Hero */}
+        <section className="max-w-3xl mx-auto text-center mb-10 space-y-4">
+          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#FFF0CC] border border-[#FFD166] text-[#D96B22] text-xs font-semibold">
+            <Sparkles className="size-3.5" />
+            <span>Automated Walkthroughs & AI Narration</span>
           </div>
-          <h1 className="text-4xl md:text-6xl font-extrabold tracking-tight leading-tight">
-            Turn Website Interactions into <br />
-            <span className="gradient-text">Professional Videos</span>
+          <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-tight text-[#392A1C]">
+            Turn websites into{" "}
+            <span className="warm-gradient-text">
+              professional video demonstrations.
+            </span>
           </h1>
-          <p className="text-base md:text-lg text-slate-400 max-w-2xl mx-auto leading-relaxed">
-            Provide an explicit demonstration script or paste a detailed
-            functionality report—AutoDemo.ai verifies live website behaviour and
-            records an accurate demo video.
+          <p className="text-sm sm:text-base text-[#806C55] max-w-2xl mx-auto leading-relaxed">
+            Automate website walkthroughs, verify functionality, and create
+            polished videos with AI-powered narration.
           </p>
-        </div>
 
-        {/* Main Grid */}
-        <div className="grid lg:grid-cols-2 gap-10 items-start max-w-6xl mx-auto">
-          {/* Left Panel: Mode Selection & Form */}
-          <div className="glass-panel p-7 rounded-2xl relative overflow-hidden group">
-            <div className="absolute top-0 left-0 w-full h-1 bg-linear-to-r from-transparent via-blue-500 to-transparent opacity-50 group-hover:opacity-100 transition-opacity" />
+          {/* Feature Indicators */}
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#EEE5D9] text-xs font-medium text-[#392A1C] shadow-xs">
+              <Play className="size-3.5 text-[#E99524]" />
+              Automated website interactions
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#EEE5D9] text-xs font-medium text-[#392A1C] shadow-xs">
+              <CheckCircle2 className="size-3.5 text-[#16A36A]" />
+              Functionality verification
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#EEE5D9] text-xs font-medium text-[#392A1C] shadow-xs">
+              <Volume2 className="size-3.5 text-[#D96B22]" />
+              AI voice narration
+            </span>
+          </div>
+        </section>
 
+        {/* Two-Column Workspace: 45% Left / 55% Right on Desktop */}
+        <div className="grid grid-cols-1 lg:grid-cols-[9fr_11fr] gap-7 items-start">
+          {/* LEFT PANEL — INPUT & CREATION */}
+          <div className="warm-card rounded-2xl p-5 sm:p-6 space-y-6">
             {/* Mode Selector */}
-            <div className="mb-6">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-400 block mb-2.5">
-                Demonstration Mode
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold uppercase tracking-wider text-[#806C55]">
+                  Demonstration Mode
+                </label>
+                <span className="text-[11px] font-mono text-[#A99B89]">
+                  2 modes available
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   disabled={isBusy}
@@ -804,22 +807,26 @@ export default function Home() {
                     setError(null);
                   }}
                   className={clsx(
-                    "p-3 rounded-xl border text-left transition-all flex items-start gap-2.5",
+                    "p-3.5 rounded-xl border text-left transition-all duration-200 flex items-start gap-2.5",
                     demoMode === "script"
-                      ? "bg-blue-600/20 border-blue-500 text-white shadow-lg shadow-blue-500/10"
-                      : "bg-slate-900/50 border-white/10 text-slate-400 hover:border-white/20 hover:text-slate-200"
+                      ? "bg-[#FFF0CC] border-[#E99524] text-[#392A1C] shadow-xs"
+                      : "bg-white border-[#EEE5D9] text-[#806C55] hover:border-[#FFD166] hover:bg-[#FFFCF6]"
                   )}
                 >
-                  <ScrollText
+                  <FileText
                     className={clsx(
                       "size-4 shrink-0 mt-0.5",
-                      demoMode === "script" ? "text-blue-400" : "text-slate-500"
+                      demoMode === "script"
+                        ? "text-[#D96B22]"
+                        : "text-[#A99B89]"
                     )}
                   />
                   <div>
-                    <div className="text-xs font-semibold">Script Mode</div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">
-                      Step sequence
+                    <div className="text-xs font-semibold text-[#392A1C]">
+                      Script
+                    </div>
+                    <div className="text-[11px] text-[#806C55] mt-0.5 leading-snug">
+                      Step-by-step instructions
                     </div>
                   </div>
                 </button>
@@ -832,85 +839,60 @@ export default function Home() {
                     setError(null);
                   }}
                   className={clsx(
-                    "p-3 rounded-xl border text-left transition-all flex items-start gap-2.5",
+                    "p-3.5 rounded-xl border text-left transition-all duration-200 flex items-start gap-2.5",
                     demoMode === "report"
-                      ? "bg-purple-600/20 border-purple-500 text-white shadow-lg shadow-purple-500/10"
-                      : "bg-slate-900/50 border-white/10 text-slate-400 hover:border-white/20 hover:text-slate-200"
+                      ? "bg-[#FFF0CC] border-[#E99524] text-[#392A1C] shadow-xs"
+                      : "bg-white border-[#EEE5D9] text-[#806C55] hover:border-[#FFD166] hover:bg-[#FFFCF6]"
                   )}
                 >
-                  <FileText
+                  <ClipboardList
                     className={clsx(
                       "size-4 shrink-0 mt-0.5",
                       demoMode === "report"
-                        ? "text-purple-400"
-                        : "text-slate-500"
+                        ? "text-[#D96B22]"
+                        : "text-[#A99B89]"
                     )}
                   />
                   <div>
-                    <div className="text-xs font-semibold">Report Mode</div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">
-                      Verify & demo
+                    <div className="text-xs font-semibold text-[#392A1C]">
+                      Report
                     </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => {
-                    setDemoMode("speech");
-                    setError(null);
-                  }}
-                  className={clsx(
-                    "p-3 rounded-xl border text-left transition-all flex items-start gap-2.5",
-                    demoMode === "speech"
-                      ? "bg-emerald-600/20 border-emerald-500 text-white shadow-lg shadow-emerald-500/10"
-                      : "bg-slate-900/50 border-white/10 text-slate-400 hover:border-white/20 hover:text-slate-200"
-                  )}
-                >
-                  <Mic
-                    className={clsx(
-                      "size-4 shrink-0 mt-0.5",
-                      demoMode === "speech"
-                        ? "text-emerald-400"
-                        : "text-slate-500"
-                    )}
-                  />
-                  <div>
-                    <div className="text-xs font-semibold">Speech Script</div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">
-                      Timed narration
+                    <div className="text-[11px] text-[#806C55] mt-0.5 leading-snug">
+                      Functionality analysis
                     </div>
                   </div>
                 </button>
               </div>
             </div>
 
+            <div className="border-t border-[#EEE5D9]" />
+
+            {/* Input Form */}
             <form onSubmit={handleSubmit} className="space-y-5">
-              {/* Target URL */}
+              {/* Target Website URL */}
               <div className="space-y-2">
-                <label className="text-sm font-medium text-slate-300 ml-1">
+                <label className="text-sm font-semibold text-[#392A1C] block">
                   Target Website URL
                 </label>
                 <div className="relative">
-                  <ExternalLink className="absolute left-3 top-3 size-5 text-slate-500" />
+                  <Globe className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-[#A99B89]" />
                   <input
                     type="url"
                     required
                     disabled={isBusy}
                     placeholder="https://example.com"
-                    className="w-full bg-slate-900/50 border border-white/10 rounded-xl py-3 pl-10 pr-4 focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 outline-none transition-all placeholder:text-slate-600"
+                    className="w-full bg-[#FFFCF6] border border-[#EEE5D9] rounded-xl py-3 pl-10 pr-4 text-sm text-[#392A1C] placeholder:text-[#A99B89] focus:bg-white focus:ring-2 focus:ring-[#FFD166] focus:border-[#E99524] outline-none transition-all duration-200 disabled:opacity-60"
                     value={url}
                     onChange={(e) => setUrl(e.target.value)}
                   />
                 </div>
               </div>
 
-              {/* Script, Report, or Speech Script Input */}
+              {/* Mode-Specific Editor */}
               {demoMode === "script" ? (
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-sm font-medium text-slate-300 ml-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-sm font-semibold text-[#392A1C]">
                       Demonstration Script
                     </label>
                     <button
@@ -920,264 +902,431 @@ export default function Home() {
                         setScriptContent(SCRIPT_EXAMPLE);
                         setInstructions(SCRIPT_EXAMPLE);
                       }}
-                      className="text-xs text-blue-400 hover:text-blue-300 transition-colors"
+                      className="text-xs font-medium text-[#D96B22] hover:text-[#E99524] bg-[#FFF0CC]/70 hover:bg-[#FFF0CC] px-2.5 py-1 rounded-lg transition-colors"
                     >
                       Insert Example Script
                     </button>
                   </div>
                   <textarea
-                    required
+                    required={!scriptSpeechEnabled}
                     disabled={isBusy}
                     rows={7}
                     placeholder={SCRIPT_EXAMPLE}
-                    className="w-full bg-slate-900/50 border border-white/10 rounded-xl p-4 text-sm focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 outline-none transition-all resize-y placeholder:text-slate-600"
+                    className="w-full bg-[#FFFCF6] border border-[#EEE5D9] rounded-xl p-4 text-sm text-[#392A1C] placeholder:text-[#A99B89] focus:bg-white focus:ring-2 focus:ring-[#FFD166] focus:border-[#E99524] outline-none transition-all duration-200 resize-y leading-relaxed disabled:opacity-60"
                     value={scriptContent}
                     onChange={(e) => {
                       setScriptContent(e.target.value);
                       setInstructions(e.target.value);
                     }}
                   />
-                </div>
-              ) : demoMode === "report" ? (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-sm font-medium text-slate-300 ml-1">
-                      Detailed Functionality Report
-                    </label>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => setReportContent(REPORT_EXAMPLE)}
-                      className="text-xs text-purple-400 hover:text-purple-300 transition-colors"
-                    >
-                      Insert Example Report
-                    </button>
+                  <div className="flex items-center justify-between text-[11px] font-mono text-[#A99B89]">
+                    <span>Ordered step-by-step browser instructions</span>
+                    <span>
+                      {scriptWordCount} words · {scriptContent.length} chars
+                    </span>
                   </div>
-                  <textarea
-                    required
-                    disabled={isBusy}
-                    rows={11}
-                    placeholder={REPORT_EXAMPLE}
-                    className="w-full bg-slate-900/50 border border-white/10 rounded-xl p-4 text-sm focus:ring-2 focus:ring-purple-500/50 focus:border-purple-500/50 outline-none transition-all resize-y placeholder:text-slate-600"
-                    value={reportContent}
-                    onChange={(e) => setReportContent(e.target.value)}
-                  />
                 </div>
               ) : (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <label className="text-sm font-medium text-slate-300 ml-1">
-                      Timestamped Narration Segments
-                    </label>
-                    <div className="flex items-center gap-3">
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-sm font-semibold text-[#392A1C]">
+                        Detailed Functionality Report
+                      </label>
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => setShowPasteSpeech((v) => !v)}
-                        className="text-xs text-emerald-400 hover:text-emerald-300 transition-colors"
+                        onClick={() => setReportContent(REPORT_EXAMPLE)}
+                        className="text-xs font-medium text-[#D96B22] hover:text-[#E99524] bg-[#FFF0CC]/70 hover:bg-[#FFF0CC] px-2.5 py-1 rounded-lg transition-colors"
                       >
-                        {showPasteSpeech ? "Hide Paste Box" : "Paste Full Script"}
+                        Insert Example Report
                       </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={addSpeechSegment}
-                        className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg bg-emerald-600/20 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-600/30 transition-colors"
-                      >
-                        <Plus className="size-3.5" /> Add Segment
-                      </button>
+                    </div>
+                    <textarea
+                      required
+                      disabled={isBusy}
+                      rows={11}
+                      placeholder={REPORT_EXAMPLE}
+                      className="w-full bg-[#FFFCF6] border border-[#EEE5D9] rounded-xl p-4 text-sm text-[#392A1C] placeholder:text-[#A99B89] focus:bg-white focus:ring-2 focus:ring-[#FFD166] focus:border-[#E99524] outline-none transition-all duration-200 resize-y leading-relaxed disabled:opacity-60"
+                      value={reportContent}
+                      onChange={(e) => setReportContent(e.target.value)}
+                    />
+                    <div className="flex items-center justify-between text-[11px] font-mono text-[#A99B89]">
+                      <span>AI verifies live features before recording</span>
+                      <span>
+                        {reportWordCount} words · {reportContent.length} chars
+                      </span>
                     </div>
                   </div>
 
-                  {showPasteSpeech && (
-                    <div className="p-3.5 rounded-xl bg-slate-900/80 border border-emerald-500/30 space-y-2.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-300 font-medium">
-                          Paste Timestamped Script
-                        </span>
+                  {/* Informational Description (Section 28.2) */}
+                  <div className="p-3.5 rounded-xl bg-[#FFF0CC]/55 border border-[#FFD166] text-xs text-[#392A1C] flex items-start gap-2.5">
+                    <Sparkles className="size-4 text-[#D96B22] shrink-0 mt-0.5" />
+                    <p className="leading-relaxed">
+                      AutoDemo.ai will analyze your report, verify website
+                      functionalities, and generate a matching speech script.
+                      Turn on the switch below to also synthesize voiceover and
+                      merge audio into the video.
+                    </p>
+                  </div>
+
+                  {/* Report Mode Speech / Audio Merging ON/OFF Slide Switch */}
+                  <div className="rounded-xl border border-[#EEE5D9] bg-[#FFFCF6] p-3.5 transition-all duration-200">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className={clsx(
+                            "size-8 rounded-lg flex items-center justify-center transition-colors",
+                            reportAudioEnabled
+                              ? "bg-[#FFF0CC] text-[#D96B22]"
+                              : "bg-white border border-[#EEE5D9] text-[#A99B89]"
+                          )}
+                        >
+                          <Volume2 className="size-4" />
+                        </div>
+                        <div>
+                          <div className="text-xs font-semibold text-[#392A1C]">
+                            Speech / Voice Narration
+                          </div>
+                          <div className="text-[11px] text-[#806C55]">
+                            {reportAudioEnabled
+                              ? "On — synthesize voiceover & merge audio into video"
+                              : "Off — silent video + auto-generated speech script only"}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={reportAudioEnabled}
+                        aria-label="Speech / Voice Narration"
+                        disabled={isBusy}
+                        onClick={() => setReportAudioEnabled((prev) => !prev)}
+                        className={clsx(
+                          "relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[#E99524] disabled:opacity-50",
+                          reportAudioEnabled ? "bg-[#E99524]" : "bg-[#D8D2C8]"
+                        )}
+                      >
+                        <span
+                          className={clsx(
+                            "pointer-events-none inline-block size-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out",
+                            reportAudioEnabled
+                              ? "translate-x-5"
+                              : "translate-x-0"
+                          )}
+                        />
+                      </button>
+                    </div>
+
+                    {/* Optional Voice Settings when Report Audio is ON */}
+                    {reportAudioEnabled && (
+                      <div className="mt-3 pt-3 border-t border-[#FFD166]/60">
                         <button
                           type="button"
+                          disabled={isBusy}
+                          onClick={() => setShowReportVoiceSettings((v) => !v)}
+                          className="w-full flex items-center justify-between text-xs font-semibold text-[#806C55] hover:text-[#392A1C]"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Mic className="size-3.5 text-[#D96B22]" />
+                            Voice Settings (Optional)
+                          </span>
+                          <span className="font-mono text-[11px] text-[#A99B89]">
+                            {showReportVoiceSettings
+                              ? "Hide"
+                              : "Default: Guy (1.0x)"}
+                          </span>
+                        </button>
+
+                        {showReportVoiceSettings && (
+                          <div className="mt-3 pt-3 border-t border-[#EEE5D9] grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                            <div>
+                              <label className="text-[11px] font-semibold uppercase tracking-wider text-[#806C55] block mb-1">
+                                Narrator Voice
+                              </label>
+                              <select
+                                disabled={isBusy}
+                                value={
+                                  narrationProvider === "elevenlabs"
+                                    ? "elevenlabs"
+                                    : narrationVoice
+                                }
+                                onChange={(e) => {
+                                  if (e.target.value === "elevenlabs") {
+                                    setNarrationProvider("elevenlabs");
+                                  } else {
+                                    setNarrationProvider("edge");
+                                    setNarrationVoice(e.target.value);
+                                  }
+                                }}
+                                className="w-full bg-white border border-[#EEE5D9] rounded-lg px-2.5 py-2 text-[#392A1C] focus:border-[#E99524] outline-none"
+                              >
+                                {EDGE_VOICES.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.label}
+                                  </option>
+                                ))}
+                                <option value="elevenlabs">
+                                  ElevenLabs (Custom Voice ID)
+                                </option>
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="text-[11px] font-semibold uppercase tracking-wider text-[#806C55] block mb-1">
+                                Speed ({narrationSpeed.toFixed(2)}x)
+                              </label>
+                              <input
+                                type="range"
+                                min={0.75}
+                                max={1.4}
+                                step={0.05}
+                                disabled={isBusy}
+                                value={narrationSpeed}
+                                onChange={(e) =>
+                                  setNarrationSpeed(Number(e.target.value))
+                                }
+                                className="w-full mt-2 accent-[#E99524]"
+                              />
+                            </div>
+
+                            {narrationProvider === "elevenlabs" && (
+                              <div className="sm:col-span-2">
+                                <label className="text-[11px] font-semibold uppercase tracking-wider text-[#806C55] block mb-1">
+                                  ElevenLabs Voice ID
+                                </label>
+                                <input
+                                  type="text"
+                                  disabled={isBusy}
+                                  placeholder="e.g. 21m00Tcm4TlvDq8ikWAM"
+                                  value={elevenlabsVoiceId}
+                                  onChange={(e) =>
+                                    setElevenlabsVoiceId(e.target.value)
+                                  }
+                                  className="w-full bg-white border border-[#EEE5D9] rounded-lg px-2.5 py-2 text-xs text-[#392A1C]"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Speech / Voice Narration Toggle (Script Mode Only) */}
+              {demoMode === "script" && (
+              <div className="rounded-xl border border-[#EEE5D9] bg-[#FFFCF6] p-3.5 transition-all duration-200">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className={clsx(
+                        "size-8 rounded-lg flex items-center justify-center transition-colors",
+                        scriptSpeechEnabled
+                          ? "bg-[#FFF0CC] text-[#D96B22]"
+                          : "bg-white border border-[#EEE5D9] text-[#A99B89]"
+                      )}
+                    >
+                      <Mic className="size-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-semibold text-[#392A1C]">
+                        Speech / Voice Narration
+                      </div>
+                      <div className="text-[11px] text-[#806C55]">
+                        {scriptSpeechEnabled
+                          ? "Enabled — configure voiceover & narrator voice"
+                          : "Off — silent website demonstration"}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={scriptSpeechEnabled}
+                    aria-label="Speech / Voice Narration"
+                    disabled={isBusy}
+                    onClick={() => setScriptSpeechEnabled((prev) => !prev)}
+                    className={clsx(
+                      "relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[#E99524] disabled:opacity-50",
+                      scriptSpeechEnabled ? "bg-[#E99524]" : "bg-[#D8D2C8]"
+                    )}
+                  >
+                    <span
+                      className={clsx(
+                        "pointer-events-none inline-block size-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out",
+                        scriptSpeechEnabled ? "translate-x-5" : "translate-x-0"
+                      )}
+                    />
+                  </button>
+                </div>
+
+                {/* Expandable Speech Configuration Section */}
+                {scriptSpeechEnabled && (
+                  <div className="mt-4 pt-4 border-t border-[#FFD166]/60 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <FileText className="size-4 text-[#D96B22]" />
+                        <span className="text-xs font-semibold text-[#392A1C]">
+                          Voiceover Script & Timeline Cues
+                        </span>
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#FFF0CC] border border-[#FFD166] text-[#D96B22] text-[11px] font-semibold">
+                        Timestamped Editor
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] font-semibold uppercase tracking-wider text-[#806C55]">
+                          Voiceover Script With Timestamps
+                        </label>
+                        <button
+                          type="button"
+                          disabled={isBusy}
                           onClick={() =>
-                            setPastedSpeechScript(SPEECH_SCRIPT_EXAMPLE)
+                            handleSpeechScriptChange(SPEECH_SCRIPT_EXAMPLE)
                           }
-                          className="text-emerald-400 hover:text-emerald-300"
+                          className="text-xs font-medium text-[#D96B22] hover:text-[#E99524] bg-[#FFF0CC]/70 hover:bg-[#FFF0CC] px-2.5 py-1 rounded-lg transition-colors"
                         >
                           Insert Example
                         </button>
                       </div>
                       <textarea
-                        rows={6}
-                        placeholder={SPEECH_SCRIPT_EXAMPLE}
-                        className="w-full bg-slate-950/70 border border-white/10 rounded-lg p-3 text-xs focus:ring-1 focus:ring-emerald-500 outline-none"
+                        required={demoMode === "script" && scriptSpeechEnabled}
+                        disabled={isBusy}
+                        rows={7}
+                        placeholder={`Paste your timestamped script here, for example:\n\n0:00 - 0:06\nWelcome to our product showcase. An organizer signs in and submits a new proposal.\n\n0:06 - 0:12\nThe platform administrator reviews the submission and approves it.`}
+                        className="w-full bg-white border border-[#EEE5D9] rounded-xl p-3.5 text-xs font-mono text-[#392A1C] placeholder:text-[#A99B89] focus:ring-2 focus:ring-[#FFD166] focus:border-[#E99524] outline-none transition-all duration-200 resize-y leading-relaxed disabled:opacity-60"
                         value={pastedSpeechScript}
-                        onChange={(e) => setPastedSpeechScript(e.target.value)}
+                        onChange={(e) =>
+                          handleSpeechScriptChange(e.target.value)
+                        }
                       />
-                      <button
-                        type="button"
-                        onClick={handleParsePastedSpeech}
-                        className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
-                      >
-                        Parse Into Segments
-                      </button>
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy || !pastedSpeechScript}
+                          onClick={() => handleSpeechScriptChange("")}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#EEE5D9] hover:border-[#DC5B65]/50 hover:text-[#DC5B65] text-xs font-medium text-[#806C55] transition-colors disabled:opacity-40"
+                        >
+                          <X className="size-3.5" />
+                          <span>Clear Script</span>
+                        </button>
+                        <span className="text-[11px] font-mono text-[#806C55]">
+                          {speechSegments.length} segment
+                          {speechSegments.length === 1 ? "" : "s"} detected
+                        </span>
+                      </div>
                     </div>
-                  )}
 
-                  <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-                    {speechSegments.map((seg, idx) => (
-                      <div
-                        key={seg.id}
-                        className="p-3 rounded-xl bg-slate-900/60 border border-white/10 space-y-2 text-xs"
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-semibold uppercase tracking-wider text-[#806C55] block">
+                        Narrator Voice
+                      </label>
+                      <select
+                        disabled={isBusy}
+                        value={
+                          narrationProvider === "elevenlabs"
+                            ? "elevenlabs"
+                            : narrationVoice
+                        }
+                        onChange={(e) => {
+                          if (e.target.value === "elevenlabs") {
+                            setNarrationProvider("elevenlabs");
+                          } else {
+                            setNarrationProvider("edge");
+                            setNarrationVoice(e.target.value);
+                          }
+                        }}
+                        className="w-full bg-white border border-[#EEE5D9] rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-[#392A1C] focus:ring-2 focus:ring-[#FFD166] focus:border-[#E99524] outline-none transition-all"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-emerald-400">
-                              #{idx + 1}
-                            </span>
-                            <label className="text-slate-400">Start (s)</label>
-                            <input
-                              type="number"
-                              min={0}
-                              step={1}
-                              disabled={isBusy}
-                              value={seg.startTime}
-                              onChange={(e) =>
-                                updateSpeechSegment(seg.id, {
-                                  startTime: Math.max(0, Number(e.target.value)),
-                                })
-                              }
-                              className="w-16 bg-slate-950 border border-white/10 rounded-md px-2 py-1 text-white"
-                            />
-                            <label className="text-slate-400">End (s)</label>
-                            <input
-                              type="number"
-                              min={1}
-                              step={1}
-                              disabled={isBusy}
-                              value={seg.endTime}
-                              onChange={(e) =>
-                                updateSpeechSegment(seg.id, {
-                                  endTime: Math.max(1, Number(e.target.value)),
-                                })
-                              }
-                              className="w-16 bg-slate-950 border border-white/10 rounded-md px-2 py-1 text-white"
-                            />
-                            <span className="text-slate-500">
-                              ({formatSeconds(seg.startTime)} -{" "}
-                              {formatSeconds(seg.endTime)})
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={isBusy || idx === 0}
-                              onClick={() => moveSpeechSegment(idx, -1)}
-                              className="p-1 text-slate-400 hover:text-white disabled:opacity-30"
-                              title="Move up"
-                            >
-                              <ArrowUp className="size-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={
-                                isBusy || idx === speechSegments.length - 1
-                              }
-                              onClick={() => moveSpeechSegment(idx, 1)}
-                              className="p-1 text-slate-400 hover:text-white disabled:opacity-30"
-                              title="Move down"
-                            >
-                              <ArrowDown className="size-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isBusy || speechSegments.length <= 1}
-                              onClick={() => deleteSpeechSegment(seg.id)}
-                              className="p-1 text-red-400/70 hover:text-red-400 disabled:opacity-30"
-                              title="Delete segment"
-                            >
-                              <Trash2 className="size-3.5" />
-                            </button>
-                          </div>
-                        </div>
+                        {EDGE_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                        <option value="elevenlabs">
+                          ElevenLabs (Custom Voice ID & Server API Key)
+                        </option>
+                      </select>
+                    </div>
 
+                    {narrationProvider === "elevenlabs" && (
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-semibold uppercase tracking-wider text-[#806C55] block">
+                          ElevenLabs Voice ID
+                        </label>
                         <input
                           type="text"
                           disabled={isBusy}
-                          placeholder="Optional website functionality (e.g. Navigation Menu, Search Bar)"
-                          value={seg.functionality || ""}
-                          onChange={(e) =>
-                            updateSpeechSegment(seg.id, {
-                              functionality: e.target.value,
-                            })
-                          }
-                          className="w-full bg-slate-950/70 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-600"
-                        />
-
-                        <textarea
-                          rows={2}
-                          required
-                          disabled={isBusy}
-                          placeholder="Spoken narration text for this segment..."
-                          value={seg.text}
-                          onChange={(e) =>
-                            updateSpeechSegment(seg.id, { text: e.target.value })
-                          }
-                          className="w-full bg-slate-950/70 border border-white/10 rounded-lg p-2.5 text-xs text-white placeholder:text-slate-600 resize-none"
+                          placeholder="e.g. 21m00Tcm4TlvDq8ikWAM"
+                          value={elevenlabsVoiceId}
+                          onChange={(e) => setElevenlabsVoiceId(e.target.value)}
+                          className="w-full bg-white border border-[#EEE5D9] rounded-xl px-3.5 py-2 text-xs text-[#392A1C] focus:border-[#E99524] outline-none"
                         />
                       </div>
-                    ))}
+                    )}
+
+                    {speechSegments.length > 0 && (
+                      <div className="p-3 rounded-xl bg-white border border-[#EEE5D9] space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-[#392A1C]">
+                            Narration Timeline
+                          </span>
+                          <span className="font-mono text-[#806C55]">
+                            Total: {formatSeconds(totalSpeechDuration)}
+                          </span>
+                        </div>
+                        <div className="flex gap-1 h-4 rounded-lg overflow-hidden bg-[#EEE5D9]/60 p-0.5">
+                          {speechSegments.map((seg, i) => {
+                            const total = Math.max(1, totalSpeechDuration);
+                            const widthPct = Math.max(
+                              6,
+                              ((seg.endTime - seg.startTime) / total) * 100
+                            );
+                            const hasOverlap =
+                              i > 0 &&
+                              seg.startTime < speechSegments[i - 1].endTime;
+                            return (
+                              <div
+                                key={seg.id}
+                                style={{ width: `${widthPct}%` }}
+                                title={`${formatSeconds(seg.startTime)}–${formatSeconds(seg.endTime)}: ${seg.functionality || seg.text}`}
+                                className={clsx(
+                                  "h-full rounded-md transition-all",
+                                  hasOverlap
+                                    ? "bg-[#DC5B65]"
+                                    : "bg-linear-to-r from-[#FFD166] to-[#E99524]"
+                                )}
+                              />
+                            );
+                          })}
+                        </div>
+                        <div className="flex justify-between text-[10px] font-mono text-[#A99B89]">
+                          <span>00:00</span>
+                          <span>{formatSeconds(totalSpeechDuration / 2)}</span>
+                          <span>{formatSeconds(totalSpeechDuration)}</span>
+                        </div>
+                      </div>
+                    )}
                   </div>
-
-                  {/* Narration Timeline Preview */}
-                  {speechSegments.length > 0 && (
-                    <div className="p-3 rounded-xl bg-slate-950/60 border border-white/5 space-y-1.5 text-[11px]">
-                      <div className="flex items-center justify-between text-slate-400">
-                        <span className="font-medium text-slate-300">
-                          Narration Timeline Preview
-                        </span>
-                        <span>
-                          Total:{" "}
-                          {formatSeconds(
-                            Math.max(...speechSegments.map((s) => s.endTime))
-                          )}
-                        </span>
-                      </div>
-                      <div className="flex gap-1 h-3 rounded-md overflow-hidden bg-slate-900">
-                        {speechSegments.map((seg) => {
-                          const total = Math.max(
-                            1,
-                            ...speechSegments.map((s) => s.endTime)
-                          );
-                          const widthPct = Math.max(
-                            6,
-                            ((seg.endTime - seg.startTime) / total) * 100
-                          );
-                          return (
-                            <div
-                              key={seg.id}
-                              style={{ width: `${widthPct}%` }}
-                              title={`${formatSeconds(seg.startTime)}-${formatSeconds(seg.endTime)}: ${seg.functionality || seg.text}`}
-                              className="bg-emerald-500/60 hover:bg-emerald-400 transition-colors h-full"
-                            />
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
+                )}
+              </div>
               )}
 
+              {/* Primary Submit Button */}
               <button
                 type="submit"
                 disabled={isBusy}
                 className={clsx(
-                  "w-full py-4 rounded-xl font-bold text-base transition-all flex items-center justify-center gap-2 shadow-lg",
+                  "w-full py-3.5 px-5 rounded-xl font-semibold text-base transition-all duration-200 flex items-center justify-center gap-2",
                   isBusy
-                    ? "bg-slate-800 text-slate-300 cursor-not-allowed"
-                    : demoMode === "script"
-                      ? "bg-blue-600 hover:bg-blue-500 text-white hover:shadow-blue-500/25 active:scale-[0.98]"
-                      : demoMode === "report"
-                        ? "bg-purple-600 hover:bg-purple-500 text-white hover:shadow-purple-500/25 active:scale-[0.98]"
-                        : "bg-emerald-600 hover:bg-emerald-500 text-white hover:shadow-emerald-500/25 active:scale-[0.98]"
+                    ? "bg-[#EEE5D9] text-[#806C55] cursor-not-allowed"
+                    : "orange-cta text-white active:scale-[0.99]"
                 )}
               >
                 {analyzing || loading ? (
@@ -1186,46 +1335,437 @@ export default function Home() {
                     <span>{statusMessage || "Processing..."}</span>
                   </>
                 ) : demoMode === "script" ? (
-                  <>
-                    <span>Generate Script Demo</span>
-                    <Play className="size-4 fill-white/60" />
-                  </>
-                ) : demoMode === "report" ? (
+                  scriptSpeechEnabled ? (
+                    <>
+                      <span>Generate Narrated Script Demo</span>
+                      <Mic className="size-4" />
+                    </>
+                  ) : (
+                    <>
+                      <span>Generate Script Demo</span>
+                      <Play className="size-4 fill-white" />
+                    </>
+                  )
+                ) : (
                   <>
                     <span>Analyze Report & Generate Demo</span>
                     <Sparkles className="size-4" />
-                  </>
-                ) : (
-                  <>
-                    <span>Generate Narrated Demo</span>
-                    <Mic className="size-4" />
                   </>
                 )}
               </button>
             </form>
 
-            {/* Live Progress Feed */}
-            {(isBusy || completedActions.length > 0) && (
-              <div className="mt-5 p-4 rounded-xl bg-slate-900/60 border border-white/10 space-y-2 text-xs">
-                <div className="flex items-center justify-between text-slate-300 font-medium">
-                  <span>Execution Status</span>
-                  <span className="text-blue-400">{statusMessage}</span>
+            {/* Vertical Execution Progress Timeline */}
+            {(isBusy || completedActions.length > 0 || statusMessage) && (
+              <div className="p-4 rounded-xl bg-[#FFFCF6] border border-[#EEE5D9] space-y-3">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-[#392A1C]">
+                    Execution Activity
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#FFF0CC] text-[#D96B22] font-medium">
+                    {statusMessage || "Working..."}
+                  </span>
                 </div>
-                {currentAction && (
-                  <div className="text-amber-300 flex items-center gap-1.5">
-                    <Loader2 className="size-3.5 animate-spin shrink-0" />
-                    <span className="truncate">Current: {currentAction}</span>
-                  </div>
-                )}
-                {completedActions.length > 0 && (
-                  <div className="max-h-28 overflow-y-auto space-y-1 pt-1 border-t border-white/5">
+
+                {(completedActions.length > 0 || currentAction) && (
+                  <div className="relative pl-4 space-y-2.5 max-h-40 overflow-y-auto border-l-2 border-[#EEE5D9] ml-1.5">
                     {completedActions.map((act, idx) => (
                       <div
                         key={`${act}-${idx}`}
-                        className="text-emerald-400/90 flex items-center gap-1.5"
+                        className="relative flex items-start gap-2 text-xs text-[#392A1C]"
                       >
-                        <CheckCircle2 className="size-3 shrink-0" />
-                        <span className="truncate">{act}</span>
+                        <CheckCircle2 className="size-3.5 text-[#16A36A] shrink-0 mt-0.5" />
+                        <span className="leading-snug">{act}</span>
+                      </div>
+                    ))}
+                    {currentAction && (
+                      <div className="relative flex items-start gap-2 text-xs font-medium text-[#D96B22]">
+                        <Loader2 className="size-3.5 animate-spin shrink-0 mt-0.5 text-[#E99524]" />
+                        <span className="leading-snug">{currentAction}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Cancellation Banner */}
+            {cancellationMessage && (
+              <div className="p-4 rounded-xl bg-[#FFF0CC]/70 border border-[#E9A23B] text-[#392A1C] text-sm flex items-start gap-2.5">
+                <StopCircle className="size-5 text-[#E99524] shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">Generation Cancelled</p>
+                  <p className="text-xs text-[#806C55] mt-0.5">
+                    {cancellationMessage}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Error Banner */}
+            {error && (
+              <div className="p-4 rounded-xl bg-[#DC5B65]/10 border border-[#DC5B65]/40 text-[#392A1C] text-sm flex items-start gap-2.5">
+                <XCircle className="size-5 text-[#DC5B65] shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold text-[#DC5B65]">
+                    Operation Failed
+                  </p>
+                  <p className="text-xs text-[#806C55] mt-0.5">{error}</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* RIGHT PANEL — VIDEO PREVIEW, VERIFICATION & NARRATION */}
+          <div className="space-y-6">
+            {/* Video Preview Card */}
+            <div className="warm-card rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-[#392A1C]">
+                  Demonstration Video Preview
+                </h2>
+                {videoUrl && (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[#16A36A] bg-[#16A36A]/10 px-2.5 py-0.5 rounded-full">
+                    <CheckCircle2 className="size-3.5" /> Ready
+                  </span>
+                )}
+              </div>
+
+              <div
+                className={clsx(
+                  "aspect-video rounded-xl overflow-hidden flex items-center justify-center relative",
+                  videoUrl
+                    ? "bg-neutral-950 border border-[#EEE5D9]"
+                    : "bg-[#FFFCF6] border-2 border-dashed border-[#EEE5D9]"
+                )}
+              >
+                {loading || analyzing ? (
+                  <div className="text-center space-y-3 p-6">
+                    <div className="size-14 rounded-2xl bg-[#FFF0CC] border border-[#FFD166] flex items-center justify-center mx-auto">
+                      <Loader2 className="size-7 text-[#D96B22] animate-spin" />
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold text-[#392A1C]">
+                        {statusMessage || "Generating demonstration..."}
+                      </p>
+                      <p className="text-xs text-[#806C55]">
+                        Playwright is recording your website walkthrough
+                      </p>
+                    </div>
+                  </div>
+                ) : videoUrl ? (
+                  <video
+                    src={videoUrl}
+                    controls
+                    className="w-full h-full object-contain"
+                    autoPlay
+                    key={videoUrl}
+                  />
+                ) : (
+                  <div className="text-center space-y-3 p-8">
+                    <div className="size-16 rounded-2xl bg-[#FFF0CC] border border-[#FFD166] flex items-center justify-center mx-auto">
+                      <Play className="size-7 text-[#D96B22] ml-0.5" />
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold text-[#392A1C]">
+                        No video generated yet
+                      </p>
+                      <p className="text-xs text-[#806C55]">
+                        Select a mode and submit to record your walkthrough
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Post-Generation Actions */}
+              {videoUrl && (
+                <div className="space-y-3 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      onClick={handleRefine}
+                      disabled={refining || !actions.length}
+                      className={clsx(
+                        "py-3 px-5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-all",
+                        refining || !actions.length
+                          ? "bg-[#EEE5D9] text-[#806C55] cursor-not-allowed"
+                          : "orange-cta text-white"
+                      )}
+                    >
+                      {refining ? (
+                        <Loader2 className="animate-spin size-4" />
+                      ) : (
+                        <Wand2 className="size-4" />
+                      )}
+                      {refining ? "Refining Video..." : "Refine with AI"}
+                    </button>
+
+                    <a
+                      href={videoUrl}
+                      download={`autodemo-recording-${Date.now()}.mp4`}
+                      className="py-3 px-5 rounded-xl bg-white hover:bg-[#FFFCF6] text-[#392A1C] font-semibold text-sm flex items-center justify-center gap-2 transition-colors border border-[#EEE5D9] hover:border-[#E99524]"
+                    >
+                      <Download className="size-4 text-[#D96B22]" />
+                      Download MP4
+                    </a>
+                  </div>
+
+                  {actions.length > 0 && !refining && (
+                    <p className="text-center text-[11px] text-[#806C55]">
+                      Refine applies FFmpeg dynamic zoom & pan to verified
+                      interactions.
+                    </p>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={openNarrationPanel}
+                    className="w-full py-3 px-5 rounded-xl bg-[#FFF0CC]/75 hover:bg-[#FFF0CC] border border-[#FFD166] text-[#392A1C] text-sm font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                  >
+                    <Volume2 className="size-4 text-[#D96B22]" />
+                    <span>
+                      {showNarrationPanel
+                        ? "Hide AI Narration Controls"
+                        : "Add AI Narration to Video"}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Optional AI Narration Workspace */}
+            {videoUrl && showNarrationPanel && (
+              <div className="warm-card rounded-2xl p-5 space-y-5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEE5D9] pb-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#392A1C]">
+                      AI Narration & Audio Merging
+                    </h3>
+                    <p className="text-[11px] text-[#806C55]">
+                      Generate voiceover and merge into your MP4
+                    </p>
+                  </div>
+
+                  {/* Section 1 — Script Source */}
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNarrationSource("generated");
+                        setNarrationScript(
+                          buildGeneratedSpeechScript(
+                            undefined,
+                            actions,
+                            demoMode === "speech" ? speechSegments : undefined
+                          )
+                        );
+                      }}
+                      className={clsx(
+                        "px-3 py-1.5 rounded-lg border font-medium transition-colors",
+                        narrationSource === "generated"
+                          ? "bg-[#FFF0CC] border-[#E99524] text-[#392A1C]"
+                          : "bg-white border-[#EEE5D9] text-[#806C55] hover:border-[#FFD166]"
+                      )}
+                    >
+                      Use Generated Script
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNarrationSource("custom")}
+                      className={clsx(
+                        "px-3 py-1.5 rounded-lg border font-medium transition-colors",
+                        narrationSource === "custom"
+                          ? "bg-[#FFF0CC] border-[#E99524] text-[#392A1C]"
+                          : "bg-white border-[#EEE5D9] text-[#806C55] hover:border-[#FFD166]"
+                      )}
+                    >
+                      Custom Script
+                    </button>
+                  </div>
+                </div>
+
+                {/* Section 2 — Narration Script */}
+                <div className="space-y-1.5">
+                  <label className="font-semibold text-[#392A1C] block">
+                    Timestamped Narration Script
+                  </label>
+                  <textarea
+                    rows={6}
+                    disabled={narrating}
+                    value={narrationScript}
+                    onChange={(e) => setNarrationScript(e.target.value)}
+                    placeholder={SPEECH_SCRIPT_EXAMPLE}
+                    className="w-full bg-[#FFFCF6] border border-[#EEE5D9] rounded-xl p-3 text-xs font-mono text-[#392A1C] placeholder:text-[#A99B89] focus:bg-white focus:ring-2 focus:ring-[#FFD166] focus:border-[#E99524] outline-none"
+                  />
+                </div>
+
+                {/* Section 3 — Voice Configuration */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[#FFFCF6] border border-[#EEE5D9]">
+                  <div>
+                    <label className="text-[#806C55] font-medium block mb-1">
+                      TTS Provider
+                    </label>
+                    <select
+                      disabled={narrating}
+                      value={narrationProvider}
+                      onChange={(e) =>
+                        setNarrationProvider(
+                          e.target.value as NarrationProvider
+                        )
+                      }
+                      className="w-full bg-white border border-[#EEE5D9] rounded-lg px-2.5 py-2 text-[#392A1C] focus:border-[#E99524] outline-none"
+                    >
+                      <option value="edge">Edge Neural TTS</option>
+                      <option value="elevenlabs">ElevenLabs TTS</option>
+                    </select>
+                  </div>
+
+                  {narrationProvider === "edge" ? (
+                    <div>
+                      <label className="text-[#806C55] font-medium block mb-1">
+                        Voice
+                      </label>
+                      <select
+                        disabled={narrating}
+                        value={narrationVoice}
+                        onChange={(e) => setNarrationVoice(e.target.value)}
+                        className="w-full bg-white border border-[#EEE5D9] rounded-lg px-2.5 py-2 text-[#392A1C] focus:border-[#E99524] outline-none"
+                      >
+                        {EDGE_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="text-[#806C55] font-medium block mb-1">
+                        ElevenLabs Voice ID
+                      </label>
+                      <input
+                        type="text"
+                        disabled={narrating}
+                        placeholder="e.g. 21m00Tcm4TlvDq8ikWAM"
+                        value={elevenlabsVoiceId}
+                        onChange={(e) => setElevenlabsVoiceId(e.target.value)}
+                        className="w-full bg-white border border-[#EEE5D9] rounded-lg px-2.5 py-2 text-[#392A1C] focus:border-[#E99524] outline-none"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="text-[#806C55] font-medium block mb-1">
+                      Speed ({narrationSpeed.toFixed(2)}x)
+                    </label>
+                    <input
+                      type="range"
+                      min={0.75}
+                      max={1.4}
+                      step={0.05}
+                      disabled={narrating}
+                      value={narrationSpeed}
+                      onChange={(e) =>
+                        setNarrationSpeed(Number(e.target.value))
+                      }
+                      className="w-full mt-2 accent-[#E99524]"
+                    />
+                  </div>
+                </div>
+
+                {/* Section 4 — Audio Generation */}
+                <div className="space-y-2.5">
+                  <div className="flex gap-2.5">
+                    <button
+                      type="button"
+                      disabled={narrating}
+                      onClick={handleGenerateNarration}
+                      className="flex-1 py-3 px-4 rounded-xl orange-cta text-white font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+                    >
+                      {narrating ? (
+                        <Loader2 className="animate-spin size-4" />
+                      ) : (
+                        <Mic className="size-4" />
+                      )}
+                      <span>
+                        {narrating
+                          ? `Processing (${Math.round(narrationProgress)}%)...`
+                          : masterAudioUrl
+                            ? "Regenerate & Merge Narration"
+                            : "Generate & Merge Narration"}
+                      </span>
+                    </button>
+
+                    {narrating && (
+                      <button
+                        type="button"
+                        onClick={handleCancelNarration}
+                        className="py-3 px-4 rounded-xl bg-white hover:bg-[#DC5B65]/10 border border-[#DC5B65]/40 text-[#DC5B65] font-semibold transition-colors"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+
+                  {(narrating || narrationStageMessage) && (
+                    <div className="space-y-1.5 p-3 rounded-xl bg-[#FFFCF6] border border-[#EEE5D9]">
+                      <div className="flex justify-between font-medium text-[#392A1C]">
+                        <span>{narrationStageMessage}</span>
+                        <span className="font-mono text-[#D96B22]">
+                          {Math.round(narrationProgress)}%
+                        </span>
+                      </div>
+                      <div className="h-2 w-full bg-[#EEE5D9] rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-linear-to-r from-[#FFD166] to-[#E99524] transition-all duration-300"
+                          style={{ width: `${narrationProgress}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 5 — Audio Previews */}
+                {masterAudioUrl && (
+                  <div className="p-3.5 rounded-xl bg-[#FFF0CC]/45 border border-[#FFD166] space-y-2">
+                    <div className="text-[#392A1C] font-semibold">
+                      Master Voiceover Preview
+                    </div>
+                    <audio
+                      controls
+                      src={masterAudioUrl}
+                      className="w-full h-9"
+                    />
+                  </div>
+                )}
+
+                {narrationSegments.length > 0 && (
+                  <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                    <div className="text-[#806C55] font-semibold">
+                      Generated Narration Segments
+                    </div>
+                    {narrationSegments.map((seg) => (
+                      <div
+                        key={seg.id}
+                        className="p-3 rounded-xl bg-[#FFFCF6] border border-[#EEE5D9] space-y-1.5"
+                      >
+                        <div className="flex justify-between items-center">
+                          <span className="font-mono font-semibold text-[#D96B22]">
+                            {seg.label}
+                          </span>
+                          <span className="font-mono text-[#806C55]">
+                            {seg.actual_duration}s
+                          </span>
+                        </div>
+                        <p className="text-[#392A1C]">{seg.text}</p>
+                        {seg.clip_url && (
+                          <audio
+                            controls
+                            src={seg.clip_url}
+                            className="w-full h-8"
+                          />
+                        )}
                       </div>
                     ))}
                   </div>
@@ -1233,393 +1773,82 @@ export default function Home() {
               </div>
             )}
 
-            {cancellationMessage && (
-              <div className="mt-5 p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-sm flex items-start gap-2.5">
-                <StopCircle className="size-5 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-semibold">Generation Cancelled</p>
-                  <p className="text-xs text-amber-200/80 mt-0.5">
-                    {cancellationMessage}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {error && (
-              <div className="mt-5 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
-                <p className="font-semibold">Operation Failed</p>
-                <p className="mt-0.5">{error}</p>
-              </div>
-            )}
-          </div>
-
-          {/* Right Panel: Preview, Verification Summary, & Actions */}
-          <div className="space-y-6">
-            <div
-              className={clsx(
-                "aspect-video rounded-2xl border border-white/10 bg-black/50 overflow-hidden flex items-center justify-center relative group",
-                !videoUrl && "border-dashed"
-              )}
-            >
-              {videoUrl ? (
-                <video
-                  src={videoUrl}
-                  controls
-                  className="w-full h-full object-contain"
-                  autoPlay
-                  key={videoUrl}
-                />
-              ) : (
-                <div className="text-center space-y-4 p-8">
-                  <div className="size-20 bg-slate-900/50 rounded-full flex items-center justify-center mx-auto border border-white/5 group-hover:scale-110 transition-transform duration-500">
-                    <Play className="size-8 text-slate-700 ml-1" />
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-slate-400 font-medium">
-                      No video generated yet
-                    </p>
-                    <p className="text-slate-600 text-sm">
-                      Your demonstration preview will appear here
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {videoUrl && (
-              <div className="flex flex-col gap-3">
-                <div className="flex gap-4">
-                  <button
-                    onClick={handleRefine}
-                    disabled={refining || !actions.length}
-                    className={clsx(
-                      "flex-1 py-3 px-6 rounded-xl font-medium flex items-center justify-center gap-2 transition-all border border-purple-500/20",
-                      refining
-                        ? "bg-purple-900/20 text-purple-300 cursor-wait"
-                        : !actions.length
-                          ? "bg-slate-900/50 text-slate-500 cursor-not-allowed"
-                          : "bg-purple-600/10 hover:bg-purple-600/20 text-purple-300 hover:text-purple-200"
-                    )}
-                  >
-                    {refining ? (
-                      <Loader2 className="animate-spin size-4" />
-                    ) : (
-                      <Wand2 className="size-4" />
-                    )}
-                    {refining ? "Refining Video..." : "Refine with AI"}
-                  </button>
-
-                  <a
-                    href={videoUrl}
-                    download={`autodemo-recording-${Date.now()}.mp4`}
-                    className="flex-1 py-3 px-6 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-medium flex items-center justify-center gap-2 transition-colors border border-white/5"
-                  >
-                    <Download className="size-4" />
-                    Download MP4
-                  </a>
-                </div>
-                {actions.length > 0 && !refining && (
-                  <p className="text-center text-xs text-slate-500">
-                    Refine applies FFmpeg dynamic zoom & pan to verified
-                    interactions.
-                  </p>
-                )}
-
-                {/* Optional AI Narration Button (Section 27.9) */}
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={openNarrationPanel}
-                  className="w-full py-3 px-5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/30 text-emerald-300 text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
-                >
-                  <Volume2 className="size-4" />
-                  <span>
-                    {showNarrationPanel
-                      ? "Hide AI Narration Controls"
-                      : "Add AI Narration to Video"}
-                  </span>
-                </button>
-
-                {showNarrationPanel && (
-                  <div className="p-5 rounded-2xl bg-slate-900/70 border border-emerald-500/25 space-y-4 text-xs">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-semibold text-white">
-                        AI Narration & Audio Merging
-                      </h3>
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setNarrationSource("generated");
-                            setNarrationScript(
-                              buildGeneratedSpeechScript(
-                                undefined,
-                                actions,
-                                demoMode === "speech"
-                                  ? speechSegments
-                                  : undefined
-                              )
-                            );
-                          }}
-                          className={clsx(
-                            "px-2.5 py-1 rounded-lg border transition-colors",
-                            narrationSource === "generated"
-                              ? "bg-emerald-600/25 border-emerald-500 text-emerald-200"
-                              : "bg-slate-950/60 border-white/10 text-slate-400"
-                          )}
-                        >
-                          Use Generated Script
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setNarrationSource("custom")}
-                          className={clsx(
-                            "px-2.5 py-1 rounded-lg border transition-colors",
-                            narrationSource === "custom"
-                              ? "bg-emerald-600/25 border-emerald-500 text-emerald-200"
-                              : "bg-slate-950/60 border-white/10 text-slate-400"
-                          )}
-                        >
-                          Custom Script
-                        </button>
-                      </div>
-                    </div>
-
-                    <textarea
-                      rows={6}
-                      disabled={narrating}
-                      value={narrationScript}
-                      onChange={(e) => setNarrationScript(e.target.value)}
-                      placeholder={SPEECH_SCRIPT_EXAMPLE}
-                      className="w-full bg-slate-950/80 border border-white/10 rounded-xl p-3 text-xs text-slate-100 placeholder:text-slate-600 outline-none focus:ring-1 focus:ring-emerald-500"
-                    />
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <div>
-                        <label className="text-slate-400 block mb-1">
-                          TTS Provider
-                        </label>
-                        <select
-                          disabled={narrating}
-                          value={narrationProvider}
-                          onChange={(e) =>
-                            setNarrationProvider(
-                              e.target.value as NarrationProvider
-                            )
-                          }
-                          className="w-full bg-slate-950 border border-white/10 rounded-lg px-2.5 py-2 text-slate-200"
-                        >
-                          <option value="edge">Edge Neural TTS</option>
-                          <option value="elevenlabs">ElevenLabs TTS</option>
-                        </select>
-                      </div>
-
-                      {narrationProvider === "edge" ? (
-                        <div>
-                          <label className="text-slate-400 block mb-1">
-                            Voice
-                          </label>
-                          <select
-                            disabled={narrating}
-                            value={narrationVoice}
-                            onChange={(e) => setNarrationVoice(e.target.value)}
-                            className="w-full bg-slate-950 border border-white/10 rounded-lg px-2.5 py-2 text-slate-200"
-                          >
-                            {EDGE_VOICES.map((v) => (
-                              <option key={v.id} value={v.id}>
-                                {v.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      ) : (
-                        <div>
-                          <label className="text-slate-400 block mb-1">
-                            ElevenLabs Voice ID
-                          </label>
-                          <input
-                            type="text"
-                            disabled={narrating}
-                            placeholder="e.g. 21m00Tcm4TlvDq8ikWAM"
-                            value={elevenlabsVoiceId}
-                            onChange={(e) =>
-                              setElevenlabsVoiceId(e.target.value)
-                            }
-                            className="w-full bg-slate-950 border border-white/10 rounded-lg px-2.5 py-2 text-slate-200"
-                          />
-                        </div>
-                      )}
-
-                      <div>
-                        <label className="text-slate-400 block mb-1">
-                          Speed ({narrationSpeed.toFixed(2)}x)
-                        </label>
-                        <input
-                          type="range"
-                          min={0.75}
-                          max={1.4}
-                          step={0.05}
-                          disabled={narrating}
-                          value={narrationSpeed}
-                          onChange={(e) =>
-                            setNarrationSpeed(Number(e.target.value))
-                          }
-                          className="w-full mt-2 accent-emerald-500"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex gap-2.5">
-                      <button
-                        type="button"
-                        disabled={narrating}
-                        onClick={handleGenerateNarration}
-                        className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
-                      >
-                        {narrating ? (
-                          <Loader2 className="animate-spin size-4" />
-                        ) : (
-                          <Mic className="size-4" />
-                        )}
-                        <span>
-                          {narrating
-                            ? `Processing (${Math.round(narrationProgress)}%)...`
-                            : masterAudioUrl
-                              ? "Regenerate & Merge Narration"
-                              : "Generate & Merge Narration"}
-                        </span>
-                      </button>
-
-                      {narrating && (
-                        <button
-                          type="button"
-                          onClick={handleCancelNarration}
-                          className="py-2.5 px-4 rounded-xl bg-red-600/20 hover:bg-red-600/30 border border-red-500/30 text-red-300 font-semibold"
-                        >
-                          Cancel
-                        </button>
-                      )}
-                    </div>
-
-                    {(narrating || narrationStageMessage) && (
-                      <div className="space-y-1.5">
-                        <div className="flex justify-between text-slate-300">
-                          <span>{narrationStageMessage}</span>
-                          <span>{Math.round(narrationProgress)}%</span>
-                        </div>
-                        <div className="h-1.5 w-full bg-slate-950 rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-emerald-500 transition-all duration-300"
-                            style={{ width: `${narrationProgress}%` }}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {masterAudioUrl && (
-                      <div className="p-3 rounded-xl bg-slate-950/70 border border-white/10 space-y-1.5">
-                        <div className="text-slate-300 font-medium">
-                          Master Voiceover Preview
-                        </div>
-                        <audio
-                          controls
-                          src={masterAudioUrl}
-                          className="w-full h-8"
-                        />
-                      </div>
-                    )}
-
-                    {narrationSegments.length > 0 && (
-                      <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                        <div className="text-slate-400 font-medium">
-                          Generated Narration Segments
-                        </div>
-                        {narrationSegments.map((seg) => (
-                          <div
-                            key={seg.id}
-                            className="p-2.5 rounded-lg bg-slate-950/60 border border-white/5 space-y-1.5"
-                          >
-                            <div className="flex justify-between text-slate-300">
-                              <span className="font-semibold text-emerald-400">
-                                {seg.label}
-                              </span>
-                              <span className="text-slate-500">
-                                {seg.actual_duration}s
-                              </span>
-                            </div>
-                            <p className="text-slate-400">{seg.text}</p>
-                            {seg.clip_url && (
-                              <audio
-                                controls
-                                src={seg.clip_url}
-                                className="w-full h-7"
-                              />
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Verification Summary Panel (Report Mode) */}
+            {/* Functionality Verification Summary (Report Mode) */}
             {verificationResults.length > 0 && (
-              <div className="p-5 rounded-2xl bg-slate-900/50 border border-white/10 space-y-4">
+              <div className="warm-card rounded-2xl p-5 space-y-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-slate-200">
+                  <h3 className="text-sm font-semibold text-[#392A1C]">
                     Functionality Verification Results
                   </h3>
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
-                      {presentCount} Present
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-400">
-                      {missingFunctionalities.length} Missing
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400">
-                      {unverifiedFunctionalities.length} Unverified
-                    </span>
+                  <span className="text-xs font-mono text-[#806C55]">
+                    {verificationResults.length} checked
+                  </span>
+                </div>
+
+                {/* Metric Cards */}
+                <div className="grid grid-cols-3 gap-2.5 text-center">
+                  <div className="p-3 rounded-xl bg-[#16A36A]/10 border border-[#16A36A]/25">
+                    <div className="text-lg font-bold font-mono text-[#16A36A]">
+                      {presentCount}
+                    </div>
+                    <div className="text-[11px] font-medium text-[#392A1C]">
+                      Present
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#DC5B65]/10 border border-[#DC5B65]/25">
+                    <div className="text-lg font-bold font-mono text-[#DC5B65]">
+                      {missingFunctionalities.length}
+                    </div>
+                    <div className="text-[11px] font-medium text-[#392A1C]">
+                      Missing
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#FFF0CC] border border-[#FFD166]">
+                    <div className="text-lg font-bold font-mono text-[#D96B22]">
+                      {unverifiedFunctionalities.length}
+                    </div>
+                    <div className="text-[11px] font-medium text-[#392A1C]">
+                      Unverified
+                    </div>
                   </div>
                 </div>
 
                 {unverifiedFunctionalities.length > 0 &&
                   missingFunctionalities.length === 0 && (
-                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-200">
+                    <div className="p-3 rounded-xl bg-[#FFF0CC]/70 border border-[#FFD166] text-xs text-[#392A1C]">
                       Some functionalities could not be verified (e.g., behind
                       login or restricted controls) and were excluded from the
                       demonstration rather than marked missing.
                     </div>
                   )}
 
-                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                   {verificationResults.map((item) => (
                     <div
                       key={item.functionalityId}
-                      className="p-3 rounded-xl bg-slate-950/60 border border-white/5 text-xs space-y-1"
+                      className="p-3 rounded-xl bg-[#FFFCF6] border border-[#EEE5D9] text-xs space-y-1"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-200">
+                        <span className="font-semibold text-[#392A1C]">
                           {item.name}
                         </span>
                         {item.status === "present" && (
-                          <span className="inline-flex items-center gap-1 text-emerald-400 shrink-0">
+                          <span className="inline-flex items-center gap-1 text-[#16A36A] font-medium shrink-0">
                             <CheckCircle2 className="size-3.5" /> Present
                           </span>
                         )}
                         {item.status === "missing" && (
-                          <span className="inline-flex items-center gap-1 text-red-400 shrink-0">
+                          <span className="inline-flex items-center gap-1 text-[#DC5B65] font-medium shrink-0">
                             <XCircle className="size-3.5" /> Missing
                           </span>
                         )}
                         {item.status === "unverified" && (
-                          <span className="inline-flex items-center gap-1 text-amber-400 shrink-0">
+                          <span className="inline-flex items-center gap-1 text-[#E9A23B] font-medium shrink-0">
                             <HelpCircle className="size-3.5" /> Unverified
                           </span>
                         )}
                       </div>
-                      <p className="text-slate-400">{item.reason}</p>
+                      <p className="text-[#806C55]">{item.reason}</p>
                     </div>
                   ))}
                 </div>
@@ -1628,14 +1857,41 @@ export default function Home() {
 
             {/* Approved Plan Summary */}
             {demoPlan && demoPlan.steps.length > 0 && (
-              <div className="p-4 rounded-2xl bg-slate-900/30 border border-white/5 text-xs space-y-2">
-                <div className="font-semibold text-slate-300">
-                  {demoPlan.title} ({demoPlan.steps.length} steps)
+              <div className="warm-card rounded-2xl p-4 text-xs space-y-1.5">
+                <div className="font-semibold text-[#392A1C]">
+                  {demoPlan.title}{" "}
+                  <span className="font-mono text-[#806C55]">
+                    ({demoPlan.steps.length} steps)
+                  </span>
                 </div>
                 {demoPlan.excludedFunctionalities.length > 0 && (
-                  <p className="text-slate-500">
+                  <p className="text-[#806C55]">
                     Excluded: {demoPlan.excludedFunctionalities.join(", ")}
                   </p>
+                )}
+              </div>
+            )}
+
+            {/* Read-Only Auto-Generated Speech Script Preview (Section 28.10) */}
+            {generatedReportSpeechScript && (
+              <div className="warm-card rounded-2xl p-4 text-xs space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowGeneratedScript((v) => !v)}
+                  className="w-full flex items-center justify-between text-left"
+                >
+                  <span className="font-semibold text-[#392A1C] inline-flex items-center gap-2">
+                    <Mic className="size-3.5 text-[#D96B22]" />
+                    Auto-Generated Speech Script (Read-Only)
+                  </span>
+                  <span className="text-[11px] font-medium text-[#D96B22]">
+                    {showGeneratedScript ? "Hide" : "View Script"}
+                  </span>
+                </button>
+                {showGeneratedScript && (
+                  <pre className="p-3 rounded-xl bg-[#FFFCF6] border border-[#EEE5D9] font-mono text-[11px] text-[#392A1C] whitespace-pre-wrap max-h-60 overflow-y-auto leading-relaxed">
+                    {generatedReportSpeechScript}
+                  </pre>
                 )}
               </div>
             )}
@@ -1643,19 +1899,19 @@ export default function Home() {
         </div>
       </div>
 
-      {/* Missing Functionality Confirmation Dialog */}
+      {/* Missing Functionality Confirmation Modal */}
       {showMissingFunctionalityDialog && missingFunctionalities.length > 0 && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="max-w-lg w-full rounded-2xl bg-slate-900 border border-white/10 p-6 shadow-2xl space-y-5">
-            <div className="flex items-start gap-3">
-              <div className="size-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
-                <AlertTriangle className="size-5 text-amber-400" />
+        <div className="fixed inset-0 z-50 bg-[#392A1C]/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="max-w-lg w-full rounded-2xl bg-white border border-[#EEE5D9] p-6 shadow-2xl space-y-5">
+            <div className="flex items-start gap-3 p-3.5 rounded-xl bg-[#FFF0CC]/70 border border-[#FFD166]">
+              <div className="size-10 rounded-xl bg-[#FFD166]/40 flex items-center justify-center shrink-0">
+                <AlertTriangle className="size-5 text-[#D96B22]" />
               </div>
               <div>
-                <h2 className="text-lg font-bold text-white">
-                  Some functionalities are missing
+                <h2 className="text-lg font-bold text-[#392A1C]">
+                  Review missing functionalities
                 </h2>
-                <p className="text-sm text-slate-400 mt-1">
+                <p className="text-xs text-[#806C55] mt-1">
                   {missingFunctionalities.length} reported{" "}
                   {missingFunctionalities.length === 1
                     ? "functionality could"
@@ -1665,18 +1921,18 @@ export default function Home() {
               </div>
             </div>
 
-            <div className="max-h-64 overflow-y-auto space-y-3 pr-1">
+            <div className="max-h-64 overflow-y-auto space-y-2.5 pr-1">
               {missingFunctionalities.map((item) => (
                 <div
                   key={item.functionalityId}
-                  className="p-3.5 rounded-xl bg-slate-950/70 border border-red-500/20 space-y-1.5 text-xs"
+                  className="p-3.5 rounded-xl bg-[#FFFCF6] border border-[#DC5B65]/30 space-y-1.5 text-xs"
                 >
-                  <div className="font-semibold text-red-300 text-sm">
+                  <div className="font-semibold text-[#DC5B65] text-sm">
                     {item.name}
                   </div>
-                  <p className="text-slate-300">{item.reason}</p>
+                  <p className="text-[#392A1C]">{item.reason}</p>
                   {item.evidence.length > 0 && (
-                    <p className="text-slate-500">
+                    <p className="text-[#806C55] font-mono text-[11px]">
                       Evidence: {item.evidence.join(" • ")}
                     </p>
                   )}
@@ -1684,12 +1940,12 @@ export default function Home() {
               ))}
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <div className="flex flex-col sm:flex-row gap-3 pt-1">
               <button
                 type="button"
                 disabled={confirmingDecision}
                 onClick={() => handleConfirmationDecision("continue")}
-                className="flex-1 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors disabled:opacity-50"
+                className="flex-1 py-3 px-4 rounded-xl orange-cta text-white text-sm font-semibold transition-all disabled:opacity-50"
               >
                 {confirmingDecision
                   ? "Processing..."
@@ -1699,7 +1955,7 @@ export default function Home() {
                 type="button"
                 disabled={confirmingDecision}
                 onClick={() => handleConfirmationDecision("stop")}
-                className="flex-1 py-3 px-4 rounded-xl bg-slate-800 hover:bg-red-600/20 border border-white/10 hover:border-red-500/40 text-slate-200 hover:text-red-300 text-sm font-semibold transition-colors disabled:opacity-50"
+                className="flex-1 py-3 px-4 rounded-xl bg-white hover:bg-[#DC5B65]/10 border border-[#EEE5D9] hover:border-[#DC5B65]/50 text-[#392A1C] hover:text-[#DC5B65] text-sm font-semibold transition-colors disabled:opacity-50"
               >
                 Stop Video Generation
               </button>
