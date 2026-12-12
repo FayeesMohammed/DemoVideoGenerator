@@ -212,10 +212,40 @@ export function toPublicVideoUrl(fileName: string): string {
 }
 
 /**
- * Resolves a /videos/<filename> or /api/videos/<filename> URL safely inside getVideoDir().
+ * On Vercel serverless, returns a self-contained data: URL (when <= 4 MB) so
+ * video playback, download, refinement, and narration never 404 across
+ * separate Lambda containers' /tmp directories.
+ */
+export function toClientVideoUrl(filePath: string, fileName: string): string {
+  if (isReadOnlyServerless() && fs.existsSync(filePath)) {
+    const buf = fs.readFileSync(filePath);
+    if (buf.length <= 4 * 1024 * 1024) {
+      const mime = fileName.endsWith(".mp4") ? "video/mp4" : "video/webm";
+      return `data:${mime};base64,${buf.toString("base64")}`;
+    }
+  }
+  return toPublicVideoUrl(fileName);
+}
+
+/**
+ * Resolves a /videos/<filename>, /api/videos/<filename>, or data:video/... URL
+ * into a local file path inside getVideoDir().
  */
 export function resolveJobVideoPath(videoUrl: string): string {
   const videoDir = getVideoDir();
+
+  if (videoUrl.startsWith("data:video/")) {
+    const match = videoUrl.match(/^data:video\/(mp4|webm);base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) {
+      throw new Error("Invalid base64 video data URL.");
+    }
+    const ext = match[1];
+    const tmpName = `input-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    const targetPath = path.resolve(videoDir, tmpName);
+    fs.writeFileSync(targetPath, Buffer.from(match[2], "base64"));
+    return targetPath;
+  }
+
   const stripped = decodeURIComponent(
     videoUrl.replace(/^\/+(?:api\/)?videos\/+/, "")
   );

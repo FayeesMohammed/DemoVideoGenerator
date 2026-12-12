@@ -160,3 +160,50 @@ function emitJobUpdate(job: DemoJob): void {
     }
   }
 }
+
+function getSigningSecret(): string {
+  return (
+    process.env.PYTHON_MEDIA_SERVICE_SECRET ||
+    process.env.GEMINI_API_KEY ||
+    "autodemo-local-signing-key"
+  );
+}
+
+/**
+ * Signs a trusted DemoJob snapshot with HMAC-SHA256 so stateless Vercel
+ * serverless containers can restore verified job state without trusting the client.
+ */
+export function createJobStateToken(job: DemoJob): string {
+  const payload = Buffer.from(JSON.stringify(job), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getSigningSecret())
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+export function restoreJobFromToken(token?: string): DemoJob | undefined {
+  if (!token || typeof token !== "string") return undefined;
+  const parts = token.split(".");
+  if (parts.length !== 2) return undefined;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac("sha256", getSigningSecret())
+    .update(payload)
+    .digest("base64url");
+  try {
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return undefined;
+    }
+    const parsed = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8")
+    ) as DemoJob;
+    getJobMap().set(parsed.jobId, parsed);
+    persistJob(parsed);
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}

@@ -49,9 +49,9 @@ export async function callGeminiJson<T>(prompt: string): Promise<T> {
 
       if (err.message.includes("429") || err.message.includes("Too Many Requests")) {
         console.log(
-          `[AI Agent] Rate limit hit for ${modelName}. Waiting 15s before trying next model...`
+          `[AI Agent] Rate limit hit for ${modelName}. Waiting 1.5s before trying next model...`
         );
-        await new Promise((res) => setTimeout(res, 15000));
+        await new Promise((res) => setTimeout(res, 1500));
       }
     }
   }

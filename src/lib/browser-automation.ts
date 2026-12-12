@@ -13,7 +13,7 @@ import {
   isDestructiveOrFinancialLabel,
   isReadOnlyServerless,
   releaseBrowserSlot,
-  toPublicVideoUrl,
+  toClientVideoUrl,
   validateBrowserActions,
   validatePublicUrl,
 } from "./security";
@@ -538,5 +538,5 @@ export async function runAgenticSession(
     return { videoUrl: "", actionsTaken };
   }
 
-  return { videoUrl: toPublicVideoUrl(finalVideoName), actionsTaken };
+  return { videoUrl: toClientVideoUrl(finalVideoPath, finalVideoName), actionsTaken };
 }

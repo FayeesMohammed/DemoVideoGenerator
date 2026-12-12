@@ -9,6 +9,7 @@ import {
   createJob,
   getJob,
   isJobCancelled,
+  restoreJobFromToken,
   setJobStatus,
   updateJob,
 } from "@/lib/job-manager";
@@ -21,7 +22,7 @@ import { NarrationProvider } from "@/lib/narration-types";
 import {
   checkRateLimit,
   getVideoDir,
-  toPublicVideoUrl,
+  toClientVideoUrl,
   validatePublicUrl,
 } from "@/lib/security";
 import {
@@ -64,6 +65,7 @@ export async function POST(req: NextRequest) {
       elevenlabsVoiceId,
       includeAudio,
       jobId: providedJobId,
+      jobStateToken,
     } = body as {
       url?: string;
       mode?: DemoMode;
@@ -77,6 +79,7 @@ export async function POST(req: NextRequest) {
       elevenlabsVoiceId?: string;
       includeAudio?: boolean;
       jobId?: string;
+      jobStateToken?: string;
     };
 
     const resolvedMode: DemoMode = mode || "script";
@@ -195,7 +198,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const job = getJob(providedJobId);
+      const job = getJob(providedJobId) ?? restoreJobFromToken(jobStateToken);
       if (!job) {
         return NextResponse.json(
           { error: "Demonstration job not found." },
@@ -385,7 +388,7 @@ export async function POST(req: NextRequest) {
             const localName = `narrated-report-${activeJobId}.mp4`;
             const localPath = path.join(getVideoDir(), localName);
             fs.writeFileSync(localPath, buf);
-            finalVideoUrl = toPublicVideoUrl(localName);
+            finalVideoUrl = toClientVideoUrl(localPath, localName);
             break;
           }
           if (st.status === "failed" || st.status === "cancelled") {

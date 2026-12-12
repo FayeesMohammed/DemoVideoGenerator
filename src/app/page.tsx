@@ -172,6 +172,7 @@ export default function Home() {
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [actions, setActions] = useState<BrowserAction[]>([]);
   const [jobId, setJobId] = useState<string | null>(null);
+  const [jobStateToken, setJobStateToken] = useState<string | null>(null);
   const [demoPlan, setDemoPlan] = useState<DemoPlan | null>(null);
   const [verificationResults, setVerificationResults] = useState<
     FunctionalityVerification[]
@@ -272,6 +273,7 @@ export default function Home() {
     setCurrentAction(null);
     setCompletedActions([]);
     setJobId(null);
+    setJobStateToken(null);
     setShowNarrationPanel(false);
     setGeneratedReportSpeechScript(null);
     setShowGeneratedScript(false);
@@ -282,7 +284,10 @@ export default function Home() {
     setNarrationStageMessage("");
   };
 
-  const executeReportRecording = async (activeJobId: string) => {
+  const executeReportRecording = async (
+    activeJobId: string,
+    overrideToken?: string
+  ) => {
     setLoading(true);
     setStatusMessage("Executing approved demonstration plan...");
     attachProgressStream(activeJobId);
@@ -295,6 +300,7 @@ export default function Home() {
           url,
           mode: "report",
           jobId: activeJobId,
+          jobStateToken: overrideToken ?? jobStateToken ?? undefined,
           includeAudio: reportAudioEnabled,
           voice: narrationVoice,
           speakingSpeed: narrationSpeed,
@@ -407,6 +413,7 @@ export default function Home() {
       }
 
       setJobId(data.jobId);
+      if (data.jobStateToken) setJobStateToken(data.jobStateToken);
       setVerificationResults(data.verificationResults || []);
       setMissingFunctionalities(data.missingFunctionalities || []);
       setUnverifiedFunctionalities(data.unverifiedFunctionalities || []);
@@ -419,7 +426,7 @@ export default function Home() {
       }
 
       setAnalyzing(false);
-      await executeReportRecording(data.jobId);
+      await executeReportRecording(data.jobId, data.jobStateToken);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Report analysis failed.";
       setError(msg);
@@ -514,7 +521,11 @@ export default function Home() {
       const response = await fetch("/api/confirm-demonstration", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jobId, decision }),
+        body: JSON.stringify({
+          jobId,
+          decision,
+          jobStateToken: jobStateToken ?? undefined,
+        }),
       });
 
       const data = await response.json();
@@ -536,8 +547,11 @@ export default function Home() {
       if (data.demoPlan) {
         setDemoPlan(data.demoPlan);
       }
+      if (data.jobStateToken) {
+        setJobStateToken(data.jobStateToken);
+      }
 
-      await executeReportRecording(jobId);
+      await executeReportRecording(jobId, data.jobStateToken);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Confirmation failed.";
       setError(msg);

@@ -206,9 +206,9 @@ export async function verifyFunctionalities(
     const page = await context.newPage();
     await page.goto(parsedUrl.toString(), {
       waitUntil: "domcontentloaded",
-      timeout: 25000,
+      timeout: 12000,
     });
-    await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+    await page.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {});
 
     if (isJobCancelled(jobId)) {
       throw new Error("Verification cancelled by user.");
@@ -216,13 +216,13 @@ export async function verifyFunctionalities(
 
     const snapshots: InspectedPageSnapshot[] = [];
     const homeSnapshot = await inspectCurrentPage(page);
-    homeSnapshot.safeInteractionObservations = await performSafeProbeInteractions(
-      page,
-      homeSnapshot
-    );
+    homeSnapshot.safeInteractionObservations =
+      homeSnapshot.interactiveControls.length > 0
+        ? await performSafeProbeInteractions(page, homeSnapshot)
+        : [];
     snapshots.push(homeSnapshot);
 
-    // Explore up to 3 relevant same-origin navigation links
+    // Explore up to 2 relevant same-origin navigation links
     onProgress?.("Verifying functionalities across relevant pages...");
     const sameOriginLinks = homeSnapshot.navigationLinks
       .filter((l) => {
@@ -244,7 +244,7 @@ export async function verifyFunctionalities(
       .sort((a, b) => b.score - a.score);
 
     const visitedUrls = new Set<string>([parsedUrl.toString()]);
-    for (const link of sameOriginLinks.slice(0, 3)) {
+    for (const link of sameOriginLinks.slice(0, 2)) {
       if (isJobCancelled(jobId)) {
         throw new Error("Verification cancelled by user.");
       }
@@ -254,9 +254,9 @@ export async function verifyFunctionalities(
       try {
         await page.goto(link.href, {
           waitUntil: "domcontentloaded",
-          timeout: 15000,
+          timeout: 8000,
         });
-        await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => {});
+        await page.waitForLoadState("networkidle", { timeout: 1000 }).catch(() => {});
         const snap = await inspectCurrentPage(page);
         snapshots.push(snap);
       } catch {

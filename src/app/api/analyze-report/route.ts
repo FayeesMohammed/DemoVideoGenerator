@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyFunctionalities } from "@/lib/functionality-verifier";
-import { createJob, setJobStatus, updateJob } from "@/lib/job-manager";
+import { createJob, createJobStateToken, setJobStatus, updateJob } from "@/lib/job-manager";
 import { analyzeFunctionalityReport } from "@/lib/report-analyzer";
 import { checkRateLimit, validatePublicUrl } from "@/lib/security";
 
@@ -85,7 +85,7 @@ export async function POST(req: NextRequest) {
 
     const requiresConfirmation = missingFunctionalities.length > 0;
 
-    updateJob(jobId, {
+    const updatedJob = updateJob(jobId, {
       reportAnalysis: updatedAnalysis,
       verificationResults,
       status: requiresConfirmation
@@ -99,6 +99,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       jobId,
+      jobStateToken: updatedJob ? createJobStateToken(updatedJob) : undefined,
       analysis: {
         totalFunctionalities: verificationResults.length,
         present: presentCount,

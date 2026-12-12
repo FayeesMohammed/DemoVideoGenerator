@@ -3,7 +3,7 @@ import fs from "fs";
 import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import { BrowserAction } from "./demo-types";
-import { getVideoDir, resolveJobVideoPath, toPublicVideoUrl } from "./security";
+import { getVideoDir, resolveJobVideoPath, toClientVideoUrl } from "./security";
 
 const execFileAsync = promisify(execFile);
 
@@ -153,7 +153,7 @@ export async function refineVideo(
       }
 
       if (code === 0 && fs.existsSync(outputPath)) {
-        resolve(toPublicVideoUrl(outputFileName));
+        resolve(toClientVideoUrl(outputPath, outputFileName));
       } else {
         console.error("[Refine] FFmpeg failed:", errorLog.slice(-1000));
         reject(new Error(`Video refinement failed (FFmpeg exit code ${code})`));
@@ -236,7 +236,7 @@ export async function muxNarrationAudio(
     proc.on("error", reject);
     proc.on("close", (code) => {
       if (code === 0 && fs.existsSync(outputPath)) {
-        resolve(toPublicVideoUrl(outputFileName));
+        resolve(toClientVideoUrl(outputPath, outputFileName));
       } else {
         console.error("[Mux] FFmpeg failed:", errLog.slice(-1000));
         reject(new Error(`Audio muxing failed (FFmpeg exit code ${code})`));

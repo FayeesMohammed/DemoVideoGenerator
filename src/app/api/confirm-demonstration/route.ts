@@ -1,15 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { generateDemoPlan } from "@/lib/demo-planner";
-import { cancelJob, getJob, setJobStatus, updateJob } from "@/lib/job-manager";
+import {
+  cancelJob,
+  createJobStateToken,
+  getJob,
+  restoreJobFromToken,
+  setJobStatus,
+  updateJob,
+} from "@/lib/job-manager";
 
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { jobId, decision } = body as {
+    const { jobId, decision, jobStateToken } = body as {
       jobId?: string;
       decision?: "continue" | "stop";
+      jobStateToken?: string;
     };
 
     if (!jobId || (decision !== "continue" && decision !== "stop")) {
@@ -19,7 +27,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const job = getJob(jobId);
+    const job = getJob(jobId) ?? restoreJobFromToken(jobStateToken);
     if (!job) {
       return NextResponse.json(
         { error: "Demonstration job not found." },
@@ -97,7 +105,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    updateJob(jobId, {
+    const updatedJob = updateJob(jobId, {
       demoPlan,
       status: "executing_actions",
       statusMessage: "Demonstration plan finalized. Ready to record.",
@@ -106,6 +114,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       jobId,
+      jobStateToken: updatedJob ? createJobStateToken(updatedJob) : undefined,
       decision: "continue",
       status: "executing_actions",
       demoPlan,
