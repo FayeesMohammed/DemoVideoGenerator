@@ -4,6 +4,8 @@ import { createJob, setJobStatus, updateJob } from "@/lib/job-manager";
 import { analyzeFunctionalityReport } from "@/lib/report-analyzer";
 import { checkRateLimit, validatePublicUrl } from "@/lib/security";
 
+export const maxDuration = 60;
+
 export async function POST(req: NextRequest) {
   const clientIp = req.headers.get("x-forwarded-for") || "local";
   const rate = checkRateLimit(`analyze:${clientIp}`, 15, 60_000);

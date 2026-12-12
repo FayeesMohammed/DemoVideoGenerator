@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { setJobStatus, updateJob } from "@/lib/job-manager";
 import { refineVideo } from "@/lib/video-refiner-v2";
 
+export const maxDuration = 60;
+
 export async function POST(req: NextRequest) {
   let jobId: string | undefined;
 

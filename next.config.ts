@@ -9,7 +9,11 @@ const nextConfig: NextConfig = {
     "@sparticuz/chromium",
   ],
   outputFileTracingIncludes: {
-    "/api/**": ["./node_modules/@sparticuz/chromium/bin/**"],
+    "/api/**": [
+      "./node_modules/@sparticuz/chromium/bin/**",
+      "./node_modules/@ffmpeg-installer/**",
+      "./node_modules/@ffprobe-installer/**",
+    ],
   },
 };
 

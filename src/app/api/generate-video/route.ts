@@ -35,6 +35,8 @@ import {
 } from "@/lib/speech-sync-manager";
 import { muxNarrationAudio } from "@/lib/video-refiner-v2";
 
+export const maxDuration = 60;
+
 export async function POST(req: NextRequest) {
   const clientIp = req.headers.get("x-forwarded-for") || "local";
   const rate = checkRateLimit(`generate:${clientIp}`, 15, 60_000);

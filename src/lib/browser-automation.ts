@@ -1,6 +1,8 @@
-import { Browser, Page, BrowserContext, Locator } from "playwright";
+import { Browser, Page, BrowserContext, Locator, CDPSession } from "playwright";
+import { execFile } from "child_process";
 import path from "path";
 import fs from "fs";
+import { promisify } from "util";
 import { generateScriptActions, generateSpeechSyncActions } from "./ai-agent";
 import { launchBrowser } from "./browser-launcher";
 import { BrowserAction, DemoPlan, SpeechSegment } from "./demo-types";
@@ -9,12 +11,14 @@ import {
   acquireBrowserSlot,
   getVideoDir,
   isDestructiveOrFinancialLabel,
+  isReadOnlyServerless,
   releaseBrowserSlot,
   toPublicVideoUrl,
   validateBrowserActions,
   validatePublicUrl,
 } from "./security";
 
+const execFileAsync = promisify(execFile);
 const MAX_EXECUTION_MS = 120_000;
 
 export async function capturePageState(page: Page): Promise<string> {
@@ -152,11 +156,18 @@ export async function runAgenticSession(
   const jobTempDir = path.join(videoDir, `tmp-${sessionKey}`);
   fs.mkdirSync(jobTempDir, { recursive: true });
 
+  const useCdpScreencast = isReadOnlyServerless();
   let browser: Browser | null = null;
   let context: BrowserContext | null = null;
   let page: Page | null = null;
+  let cdpSession: CDPSession | null = null;
+  let frameTimer: ReturnType<typeof setInterval> | null = null;
+  let latestFrame: Buffer | null = null;
+  let frameCount = 0;
   const actionsTaken: BrowserAction[] = [];
-  const finalVideoName = `video-${sessionKey}.webm`;
+  const finalVideoName = useCdpScreencast
+    ? `video-${sessionKey}.mp4`
+    : `video-${sessionKey}.webm`;
   const finalVideoPath = path.join(videoDir, finalVideoName);
 
   try {
@@ -164,13 +175,17 @@ export async function runAgenticSession(
 
     browser = await launchBrowser();
 
-    context = await browser.newContext({
-      viewport: { width: 1280, height: 720 },
-      recordVideo: {
-        dir: jobTempDir,
-        size: { width: 1280, height: 720 },
-      },
-    });
+    context = await browser.newContext(
+      useCdpScreencast
+        ? { viewport: { width: 1280, height: 720 } }
+        : {
+            viewport: { width: 1280, height: 720 },
+            recordVideo: {
+              dir: jobTempDir,
+              size: { width: 1280, height: 720 },
+            },
+          }
+    );
 
     // SSRF protection for all outgoing requests & redirects
     await context.route("**/*", async (route) => {
@@ -187,6 +202,35 @@ export async function runAgenticSession(
     });
 
     page = await context.newPage();
+
+    if (useCdpScreencast) {
+      cdpSession = await context.newCDPSession(page);
+      cdpSession.on("Page.screencastFrame", async (ev) => {
+        latestFrame = Buffer.from(ev.data, "base64");
+        await cdpSession
+          ?.send("Page.screencastFrameAck", { sessionId: ev.sessionId })
+          .catch(() => {});
+      });
+      await cdpSession.send("Page.startScreencast", {
+        format: "jpeg",
+        quality: 80,
+        maxWidth: 1280,
+        maxHeight: 720,
+        everyNthFrame: 1,
+      });
+      frameTimer = setInterval(() => {
+        if (!latestFrame) return;
+        const frameFile = path.join(
+          jobTempDir,
+          `frame-${String(frameCount++).padStart(5, "0")}.jpg`
+        );
+        try {
+          fs.writeFileSync(frameFile, latestFrame);
+        } catch {
+          // Ignore write failure if cleaning up
+        }
+      }, 100);
+    }
 
     options.onProgress?.("Navigating to target website...");
     await page.goto(parsedUrl.toString(), {
@@ -429,14 +473,57 @@ export async function runAgenticSession(
     const remainingMs = Math.max(1500, minEndMs - elapsedTotal);
     await page.waitForTimeout(remainingMs);
 
-    const videoHandle = page.video();
-    await context.close();
-    context = null;
+    if (useCdpScreencast) {
+      if (frameTimer) {
+        clearInterval(frameTimer);
+        frameTimer = null;
+      }
+      if (cdpSession) {
+        await cdpSession.send("Page.stopScreencast").catch(() => {});
+      }
+      if (frameCount === 0 && page) {
+        const shot = await page.screenshot({ type: "jpeg", quality: 80 }).catch(() => null);
+        if (shot) {
+          fs.writeFileSync(path.join(jobTempDir, "frame-00000.jpg"), shot);
+          frameCount = 1;
+        }
+      }
+      await context.close();
+      context = null;
 
-    if (videoHandle) {
-      await videoHandle.saveAs(finalVideoPath);
+      if (frameCount > 0) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const ffmpegPath: string = require("@ffmpeg-installer/ffmpeg").path;
+        await execFileAsync(ffmpegPath, [
+          "-framerate",
+          "10",
+          "-i",
+          path.join(jobTempDir, "frame-%05d.jpg"),
+          "-vf",
+          "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+          "-c:v",
+          "libx264",
+          "-preset",
+          "ultrafast",
+          "-crf",
+          "24",
+          "-pix_fmt",
+          "yuv420p",
+          "-y",
+          finalVideoPath,
+        ]);
+      }
+    } else {
+      const videoHandle = page.video();
+      await context.close();
+      context = null;
+
+      if (videoHandle) {
+        await videoHandle.saveAs(finalVideoPath);
+      }
     }
   } finally {
+    if (frameTimer) clearInterval(frameTimer);
     if (context) await context.close().catch(() => {});
     if (browser) await browser.close().catch(() => {});
     try {
