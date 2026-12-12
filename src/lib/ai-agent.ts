@@ -10,7 +10,7 @@ const MODELS_TO_TRY = [
   "gemini-flash-latest",
 ];
 
-const PER_MODEL_TIMEOUT_MS = 25_000;
+const PER_MODEL_TIMEOUT_MS = 45_000;
 
 function getGenAI(): GoogleGenerativeAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -70,6 +70,8 @@ export async function callGeminiJson<T>(prompt: string): Promise<T> {
         console.log(
           `[AI Agent] Rate limit hit for ${modelName}. Falling back immediately...`
         );
+      } else {
+        console.warn(`[AI Agent] ${modelName} failed (${err.message}). Trying next model...`);
       }
     }
   }
