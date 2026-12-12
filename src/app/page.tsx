@@ -790,10 +790,6 @@ export default function Home() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-8 pb-16">
         {/* Compact Hero */}
         <section className="max-w-3xl mx-auto text-center mb-10 space-y-4">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#FFF0CC] border border-[#FFD166] text-[#D96B22] text-xs font-semibold">
-            <Sparkles className="size-3.5" />
-            <span>Automated Walkthroughs & AI Narration</span>
-          </div>
           <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-tight text-[#392A1C]">
             Turn websites into{" "}
             <span className="warm-gradient-text">
@@ -804,22 +800,6 @@ export default function Home() {
             Automate website walkthroughs, verify functionality, and create
             polished videos with AI-powered narration.
           </p>
-
-          {/* Feature Indicators */}
-          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#EEE5D9] text-xs font-medium text-[#392A1C] shadow-xs">
-              <Play className="size-3.5 text-[#E99524]" />
-              Automated website interactions
-            </span>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#EEE5D9] text-xs font-medium text-[#392A1C] shadow-xs">
-              <CheckCircle2 className="size-3.5 text-[#16A36A]" />
-              Functionality verification
-            </span>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#EEE5D9] text-xs font-medium text-[#392A1C] shadow-xs">
-              <Volume2 className="size-3.5 text-[#D96B22]" />
-              AI voice narration
-            </span>
-          </div>
         </section>
 
         {/* Two-Column Workspace: 45% Left / 55% Right on Desktop */}
@@ -828,14 +808,6 @@ export default function Home() {
           <div className="warm-card rounded-2xl p-5 sm:p-6 space-y-6">
             {/* Mode Selector */}
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold uppercase tracking-wider text-[#806C55]">
-                  Demonstration Mode
-                </label>
-                <span className="text-[11px] font-mono text-[#A99B89]">
-                  2 modes available
-                </span>
-              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
