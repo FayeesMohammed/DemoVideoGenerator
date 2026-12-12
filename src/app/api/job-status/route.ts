@@ -9,10 +9,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "jobId is required" }, { status: 400 });
   }
 
-  const initialJob = getJob(jobId);
-  if (!initialJob) {
-    return NextResponse.json({ error: "Job not found" }, { status: 404 });
-  }
+  const initialJob = getJob(jobId) ?? {
+    jobId,
+    status: "executing_actions" as const,
+    statusMessage: "Processing demonstration...",
+    currentAction: undefined,
+    completedActions: [],
+    generatedSpeechScript: undefined,
+  };
 
   const encoder = new TextEncoder();
 

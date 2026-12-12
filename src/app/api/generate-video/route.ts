@@ -26,6 +26,9 @@ import {
   validatePublicUrl,
 } from "@/lib/security";
 import {
+  formatSecondsLabel,
+} from "@/lib/speech-script-parser";
+import {
   parseSpeechScript,
   synthesizeSpeechSegments,
   validateSpeechSegments,
@@ -37,6 +40,93 @@ import {
 import { muxNarrationAudio } from "@/lib/video-refiner-v2";
 
 export const maxDuration = 60;
+
+async function synthesizeAndMergeAudio(params: {
+  jobId: string;
+  videoUrl: string;
+  segments: SpeechSegment[];
+  scriptText: string;
+  voice: string;
+  speakingSpeed: number;
+  ttsProvider: NarrationProvider;
+  elevenlabsVoiceId?: string;
+  outputPrefix: string;
+}): Promise<string> {
+  const {
+    jobId,
+    videoUrl,
+    segments,
+    scriptText,
+    voice,
+    speakingSpeed,
+    ttsProvider,
+    elevenlabsVoiceId,
+    outputPrefix,
+  } = params;
+
+  if ((process.env.PYTHON_MEDIA_SERVICE_URL || "").trim()) {
+    setJobStatus(jobId, "synthesizing_speech", "Generating narration audio...");
+
+    const remote = await startRemoteNarrationJob({
+      videoUrl,
+      scriptText,
+      voice,
+      speakingSpeed,
+      ttsProvider,
+      elevenlabsVoiceId,
+      requestedJobId: jobId,
+    });
+
+    const pollStart = Date.now();
+    while (Date.now() - pollStart < 180_000) {
+      if (isJobCancelled(jobId)) {
+        throw new Error("Demonstration cancelled by user.");
+      }
+      const st = await getRemoteNarrationStatus(remote.jobId);
+      if (st.stage === "merging_audio_and_video") {
+        setJobStatus(jobId, "muxing_audio", "Synchronizing audio and video...");
+      } else if (st.stage === "finalizing_mp4") {
+        setJobStatus(jobId, "muxing_audio", "Finalizing MP4...");
+      }
+
+      if (st.status === "completed") {
+        const mediaResp = await fetchRemoteNarrationMedia(
+          remote.jobId,
+          "output",
+          "final-video.mp4"
+        );
+        const buf = Buffer.from(await mediaResp.arrayBuffer());
+        const localName = `${outputPrefix}-${jobId}.mp4`;
+        const localPath = path.join(getVideoDir(), localName);
+        fs.writeFileSync(localPath, buf);
+        return toClientVideoUrl(localPath, localName);
+      }
+      if (st.status === "failed" || st.status === "cancelled") {
+        throw new Error(st.error || `Remote narration job ${st.status}.`);
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    throw new Error("Remote narration service timed out.");
+  }
+
+  let cleanupDir: string | undefined;
+  try {
+    setJobStatus(jobId, "synthesizing_speech", "Generating narration audio...");
+    const synth = await synthesizeSpeechSegments(segments, jobId, voice);
+    cleanupDir = synth.cleanupDir;
+
+    setJobStatus(jobId, "muxing_audio", "Synchronizing audio and video...");
+    return await muxNarrationAudio(videoUrl, synth.combinedAudioPath);
+  } finally {
+    if (cleanupDir) {
+      try {
+        fs.rmSync(cleanupDir, { recursive: true, force: true });
+      } catch {
+        // Ignore temp audio cleanup errors
+      }
+    }
+  }
+}
 
 export async function POST(req: NextRequest) {
   const clientIp = req.headers.get("x-forwarded-for") || "local";
@@ -113,77 +203,71 @@ export async function POST(req: NextRequest) {
         createJob(parsedUrl.toString(), "speech");
       activeJobId = job.jobId;
 
-      let cleanupDir: string | undefined;
-      try {
-        setJobStatus(
-          activeJobId,
-          "synthesizing_speech",
-          "Synthesizing speech narration segments..."
-        );
+      const selectedVoice = voice || "en-US-GuyNeural";
+      const selectedSpeed = Number(speakingSpeed) || 1.0;
+      const selectedProvider: NarrationProvider =
+        ttsProvider === "elevenlabs" ? "elevenlabs" : "edge";
+      const totalDuration = Math.max(
+        ...validSegments.map((s) => s.endTime),
+        5
+      );
+      const formattedScript =
+        rawScript?.trim() ||
+        validSegments
+          .map(
+            (s) =>
+              `${formatSecondsLabel(s.startTime)} - ${formatSecondsLabel(s.endTime)}\n${s.text}`
+          )
+          .join("\n\n");
 
-        const synth = await synthesizeSpeechSegments(
-          validSegments,
-          activeJobId,
-          voice
-        );
-        cleanupDir = synth.cleanupDir;
+      setJobStatus(
+        activeJobId,
+        "executing_actions",
+        "Recording synchronized browser demonstration..."
+      );
 
-        setJobStatus(
-          activeJobId,
-          "executing_actions",
-          "Recording synchronized browser demonstration..."
-        );
+      const result = await runAgenticSession(parsedUrl.toString(), {
+        jobId: activeJobId,
+        speechSegments: validSegments,
+        targetTotalDuration: totalDuration,
+        onProgress: (msg, currentAction) => {
+          setJobStatus(activeJobId!, "recording_video", msg, {
+            currentAction,
+          });
+        },
+      });
 
-        const result = await runAgenticSession(parsedUrl.toString(), {
-          jobId: activeJobId,
-          speechSegments: validSegments,
-          targetTotalDuration: synth.totalDuration,
-          onProgress: (msg, currentAction) => {
-            setJobStatus(activeJobId!, "recording_video", msg, {
-              currentAction,
-            });
-          },
-        });
-
-        if (!result.videoUrl) {
-          throw new Error("Failed to record browser video.");
-        }
-
-        setJobStatus(
-          activeJobId,
-          "muxing_audio",
-          "Synchronizing narration audio with recorded video..."
-        );
-
-        const narratedVideoUrl = await muxNarrationAudio(
-          result.videoUrl,
-          synth.combinedAudioPath
-        );
-
-        updateJob(activeJobId, {
-          rawVideoUrl: narratedVideoUrl,
-          actionsTaken: result.actionsTaken,
-          status: "completed",
-          statusMessage: "Narrated video ready.",
-          completedAt: Date.now(),
-        });
-
-        return NextResponse.json({
-          success: true,
-          jobId: activeJobId,
-          videoUrl: narratedVideoUrl,
-          actions: result.actionsTaken,
-          segments: validSegments,
-        });
-      } finally {
-        if (cleanupDir) {
-          try {
-            fs.rmSync(cleanupDir, { recursive: true, force: true });
-          } catch {
-            // Ignore temp audio cleanup errors
-          }
-        }
+      if (!result.videoUrl) {
+        throw new Error("Failed to record browser video.");
       }
+
+      const narratedVideoUrl = await synthesizeAndMergeAudio({
+        jobId: activeJobId,
+        videoUrl: result.videoUrl,
+        segments: validSegments,
+        scriptText: formattedScript,
+        voice: selectedVoice,
+        speakingSpeed: selectedSpeed,
+        ttsProvider: selectedProvider,
+        elevenlabsVoiceId,
+        outputPrefix: "narrated-speech",
+      });
+
+      updateJob(activeJobId, {
+        rawVideoUrl: narratedVideoUrl,
+        actionsTaken: result.actionsTaken,
+        status: "completed",
+        statusMessage: "Narrated video ready.",
+        completedAt: Date.now(),
+      });
+
+      return NextResponse.json({
+        success: true,
+        jobId: activeJobId,
+        videoUrl: narratedVideoUrl,
+        actions: result.actionsTaken,
+        segments: validSegments,
+      });
     }
 
     if (resolvedMode === "report") {
@@ -343,98 +427,17 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      // Prefer remote Python media service when PYTHON_MEDIA_SERVICE_URL is configured
-      if ((process.env.PYTHON_MEDIA_SERVICE_URL || "").trim()) {
-        setJobStatus(
-          activeJobId,
-          "synthesizing_speech",
-          "Generating narration audio..."
-        );
-
-        const remote = await startRemoteNarrationJob({
-          videoUrl: result.videoUrl,
-          scriptText: reconciled.scriptText,
-          voice: selectedVoice,
-          speakingSpeed: selectedSpeed,
-          ttsProvider: selectedProvider,
-          elevenlabsVoiceId,
-          requestedJobId: activeJobId,
-        });
-
-        // Poll remote Python service until completed
-        const pollStart = Date.now();
-        while (Date.now() - pollStart < 180_000) {
-          if (isJobCancelled(activeJobId)) {
-            throw new Error("Demonstration cancelled by user.");
-          }
-          const st = await getRemoteNarrationStatus(remote.jobId);
-          if (st.stage === "merging_audio_and_video") {
-            setJobStatus(
-              activeJobId,
-              "muxing_audio",
-              "Synchronizing audio and video..."
-            );
-          } else if (st.stage === "finalizing_mp4") {
-            setJobStatus(activeJobId, "muxing_audio", "Finalizing MP4...");
-          }
-
-          if (st.status === "completed") {
-            const mediaResp = await fetchRemoteNarrationMedia(
-              remote.jobId,
-              "output",
-              "final-video.mp4"
-            );
-            const buf = Buffer.from(await mediaResp.arrayBuffer());
-            const localName = `narrated-report-${activeJobId}.mp4`;
-            const localPath = path.join(getVideoDir(), localName);
-            fs.writeFileSync(localPath, buf);
-            finalVideoUrl = toClientVideoUrl(localPath, localName);
-            break;
-          }
-          if (st.status === "failed" || st.status === "cancelled") {
-            throw new Error(
-              st.error || `Remote narration job ${st.status}.`
-            );
-          }
-          await new Promise((r) => setTimeout(r, 1200));
-        }
-      } else {
-        // Built-in local TTS + FFmpeg fallback when remote Python service is not configured
-        let cleanupDir: string | undefined;
-        try {
-          setJobStatus(
-            activeJobId,
-            "synthesizing_speech",
-            "Generating narration audio..."
-          );
-
-          const synth = await synthesizeSpeechSegments(
-            reconciled.speechSegments,
-            activeJobId,
-            selectedVoice
-          );
-          cleanupDir = synth.cleanupDir;
-
-          setJobStatus(
-            activeJobId,
-            "muxing_audio",
-            "Synchronizing audio and video..."
-          );
-
-          finalVideoUrl = await muxNarrationAudio(
-            result.videoUrl,
-            synth.combinedAudioPath
-          );
-        } finally {
-          if (cleanupDir) {
-            try {
-              fs.rmSync(cleanupDir, { recursive: true, force: true });
-            } catch {
-              // Ignore temp audio cleanup errors
-            }
-          }
-        }
-      }
+      finalVideoUrl = await synthesizeAndMergeAudio({
+        jobId: activeJobId,
+        videoUrl: result.videoUrl,
+        segments: reconciled.speechSegments,
+        scriptText: reconciled.scriptText,
+        voice: selectedVoice,
+        speakingSpeed: selectedSpeed,
+        ttsProvider: selectedProvider,
+        elevenlabsVoiceId,
+        outputPrefix: "narrated-report",
+      });
 
       updateJob(activeJobId, {
         rawVideoUrl: finalVideoUrl,
