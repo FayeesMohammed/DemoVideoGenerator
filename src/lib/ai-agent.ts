@@ -10,7 +10,7 @@ const MODELS_TO_TRY = [
   "gemini-flash-latest",
 ];
 
-const PER_MODEL_TIMEOUT_MS = 18_000;
+const PER_MODEL_TIMEOUT_MS = 25_000;
 
 function getGenAI(): GoogleGenerativeAI {
   const apiKey = process.env.GEMINI_API_KEY;
