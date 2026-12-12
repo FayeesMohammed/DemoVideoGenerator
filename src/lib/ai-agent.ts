@@ -5,8 +5,8 @@ import { validateBrowserActions } from "./security";
 export type { BrowserAction };
 
 const MODELS_TO_TRY = [
-  "gemini-3.5-flash-lite",
   "gemini-2.5-flash-lite",
+  "gemini-2.5-flash",
   "gemini-flash-latest",
 ];
 

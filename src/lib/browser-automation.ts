@@ -19,7 +19,7 @@ import {
 } from "./security";
 
 const execFileAsync = promisify(execFile);
-const MAX_EXECUTION_MS = 120_000;
+const MAX_EXECUTION_MS = isReadOnlyServerless() ? 36_000 : 120_000;
 
 export async function capturePageState(page: Page): Promise<string> {
   return await page.evaluate(() => {
@@ -316,7 +316,7 @@ export async function runAgenticSession(
         } catch {
           // Ignore write errors during cleanup
         }
-      }, 50); // 20fps sampling -> exact duration via ffconcat -> normalized to 30fps CFR
+      }, 80); // 12.5fps sampling -> exact duration via ffconcat -> normalized to 30fps CFR
     }
 
     const startTime = Date.now();
@@ -622,9 +622,9 @@ export async function runAgenticSession(
           "-c:v",
           "libx264",
           "-preset",
-          "veryfast",
+          "ultrafast",
           "-crf",
-          "20",
+          "22",
           "-pix_fmt",
           "yuv420p",
           "-movflags",
