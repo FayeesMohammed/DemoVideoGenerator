@@ -142,7 +142,16 @@ RULES:
 3. Preserve logical dependency order and keep steps concise and visual.
 4. Use robust Playwright selectors (text, aria-label, role, id, placeholder, or CSS).
 5. Avoid destructive, financial, or account-mutating actions.
-6. Return ONLY a JSON object matching:
+6. Every action MUST use the exact schema below (never omit "selector" for click/type/hover/select or "value" for type/select/navigate):
+   - { "action": "click", "selector": "...", "description": "..." }
+   - { "action": "type", "selector": "...", "value": "sample text", "description": "..." }
+   - { "action": "select", "selector": "...", "value": "option", "description": "..." }
+   - { "action": "hover", "selector": "...", "description": "..." }
+   - { "action": "press", "selector": "...", "value": "Enter", "description": "..." }
+   - { "action": "scroll", "value": "down" | "up" | "top" | "bottom", "description": "..." }
+   - { "action": "wait", "value": "1200", "description": "..." }
+   - { "action": "navigate", "value": "https://...", "description": "..." }
+7. Return ONLY a JSON object matching:
 {
   "title": "Concise demo title",
   "steps": [

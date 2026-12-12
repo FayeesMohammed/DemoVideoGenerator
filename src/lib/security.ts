@@ -153,10 +153,21 @@ export async function validateBrowserActions(
 
     if (!VALID_ACTIONS.has(actionType)) continue;
 
+    const rawValue =
+      typeof raw.value === "string"
+        ? raw.value
+        : typeof raw.text === "string"
+          ? raw.text
+          : typeof raw.input === "string"
+            ? raw.input
+            : typeof raw.url === "string"
+              ? raw.url
+              : undefined;
+
     const clean: BrowserAction = {
       action: actionType,
-      selector: typeof raw.selector === "string" ? raw.selector.slice(0, 500) : undefined,
-      value: typeof raw.value === "string" ? raw.value.slice(0, 2000) : undefined,
+      selector: typeof raw.selector === "string" ? raw.selector.trim().slice(0, 500) : undefined,
+      value: rawValue !== undefined ? rawValue.slice(0, 2000) : undefined,
       description: typeof raw.description === "string" ? raw.description.slice(0, 500) : undefined,
       expectedOutcome:
         typeof raw.expectedOutcome === "string" ? raw.expectedOutcome.slice(0, 500) : undefined,
@@ -171,6 +182,18 @@ export async function validateBrowserActions(
           ? Math.min(raw.targetStartTime, 600)
           : undefined,
     };
+
+    if ((actionType === "click" || actionType === "hover") && !clean.selector) {
+      continue;
+    }
+
+    if ((actionType === "type" || actionType === "select") && (!clean.selector || !clean.value)) {
+      continue;
+    }
+
+    if (actionType === "navigate" && !clean.value) {
+      continue;
+    }
 
     if (actionType === "wait" && clean.value) {
       const ms = Math.min(Math.max(parseInt(clean.value, 10) || 500, 100), MAX_WAIT_MS);
