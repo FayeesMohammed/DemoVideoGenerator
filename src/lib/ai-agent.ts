@@ -7,10 +7,10 @@ export type { BrowserAction };
 const MODELS_TO_TRY = [
   "gemini-3.5-flash-lite",
   "gemini-flash-latest",
-  "gemini-3.5-flash",
+  "gemini-2.0-flash",
 ];
 
-const PER_MODEL_TIMEOUT_MS = 45_000;
+const PER_MODEL_TIMEOUT_MS = 30_000;
 
 function getGenAI(): GoogleGenerativeAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -35,15 +35,17 @@ export async function callGeminiJson<T>(prompt: string): Promise<T> {
         generationConfig: { responseMimeType: "application/json" },
       });
 
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), PER_MODEL_TIMEOUT_MS);
       const result = await Promise.race([
-        model.generateContent(prompt),
+        model.generateContent(prompt, { signal: controller.signal }),
         new Promise<never>((_, reject) =>
           setTimeout(
             () => reject(new Error(`Model ${modelName} timed out after ${PER_MODEL_TIMEOUT_MS}ms`)),
             PER_MODEL_TIMEOUT_MS
           )
         ),
-      ]);
+      ]).finally(() => clearTimeout(timer));
       const text = result.response.text().trim();
 
       // Extract JSON array or object cleanly
@@ -116,7 +118,7 @@ ${script}
 """
 
 INITIAL PAGE STATE (Simplified visible DOM):
-${pageState.slice(0, 25000)}
+${pageState.slice(0, 12000)}
 
 STRICT RULES:
 1. Prioritize and preserve the exact order of operations requested in the user script.
@@ -171,7 +173,7 @@ ${JSON.stringify(
 )}
 
 INITIAL PAGE STATE (Simplified visible DOM):
-${pageState.slice(0, 22000)}
+${pageState.slice(0, 12000)}
 
 RULES:
 1. For each narration segment, generate 1-3 visual browser actions that demonstrate what the narrator is describing (and the specified functionality, if provided) during [startTimeSeconds, endTimeSeconds].
