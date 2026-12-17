@@ -7,7 +7,6 @@ export type { BrowserAction };
 const MODELS_TO_TRY = [
   "gemini-3.5-flash-lite",
   "gemini-flash-latest",
-  "gemini-2.0-flash",
 ];
 
 const PER_MODEL_TIMEOUT_MS = 30_000;
