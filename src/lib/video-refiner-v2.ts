@@ -39,7 +39,99 @@ try {
   console.warn("FFmpeg binaries not found at module load");
 }
 
-export const DEFAULT_TRIM_START_SECONDS = 7;
+export const DEFAULT_TRIM_START_SECONDS = 0;
+
+/**
+ * Computes an action-aware leading trim offset (in seconds):
+ * - Never blindly cuts into the first meaningful browser action (preserves a 0.6s lead-in).
+ * - When trimStartSeconds is omitted, trims only genuinely idle opening dead-air (> 1.8s).
+ */
+export function computeSmartTrimStart(
+  actions: BrowserAction[],
+  rawDuration: number,
+  requestedTrim?: number
+): number {
+  const firstActionMs = (actions || [])
+    .filter((a) => a.success !== false && typeof a.timestamp === "number" && Number.isFinite(a.timestamp))
+    .reduce<number | null>((min, a) => {
+      const ts = a.timestamp!;
+      return min === null || ts < min ? ts : min;
+    }, null);
+
+  const safeMaxTrim =
+    firstActionMs !== null ? Math.max(0, firstActionMs / 1000 - 0.6) : 0;
+
+  if (typeof requestedTrim === "number" && requestedTrim > 0) {
+    const capped = Math.min(requestedTrim, safeMaxTrim);
+    return rawDuration > capped + 1.5 ? Number(capped.toFixed(2)) : 0;
+  }
+
+  if (firstActionMs !== null) {
+    const leadSec = firstActionMs / 1000;
+    if (leadSec > 1.8 && rawDuration > leadSec + 1.2) {
+      return Number(Math.max(0, leadSec - 0.6).toFixed(2));
+    }
+  }
+  return 0;
+}
+
+export async function validateRenderedVideo(
+  filePath: string,
+  requireAudio: boolean = false
+): Promise<{ valid: boolean; duration: number; width: number; height: number; reason?: string }> {
+  try {
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).size < 1024) {
+      return { valid: false, duration: 0, width: 0, height: 0, reason: "Output file missing or empty." };
+    }
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ffprobePath: string = require("@ffprobe-installer/ffprobe").path;
+    const { stdout } = await execFileAsync(ffprobePath, [
+      "-v",
+      "error",
+      "-show_entries",
+      "format=duration",
+      "-show_entries",
+      "stream=codec_type,width,height,r_frame_rate",
+      "-of",
+      "json",
+      filePath,
+    ]);
+    const parsed = JSON.parse(stdout) as {
+      format?: { duration?: string };
+      streams?: Array<{ codec_type?: string; width?: number; height?: number }>;
+    };
+    const duration = parseFloat(parsed.format?.duration || "0") || 0;
+    const videoStream = parsed.streams?.find((s) => s.codec_type === "video");
+    const audioStream = parsed.streams?.find((s) => s.codec_type === "audio");
+
+    if (!videoStream || duration < 0.3) {
+      return { valid: false, duration, width: 0, height: 0, reason: "Missing video stream or zero duration." };
+    }
+    if (requireAudio && !audioStream) {
+      return {
+        valid: false,
+        duration,
+        width: videoStream.width || 0,
+        height: videoStream.height || 0,
+        reason: "Expected audio stream missing.",
+      };
+    }
+    return {
+      valid: true,
+      duration,
+      width: videoStream.width || 1280,
+      height: videoStream.height || 720,
+    };
+  } catch (err) {
+    return {
+      valid: false,
+      duration: 0,
+      width: 0,
+      height: 0,
+      reason: err instanceof Error ? err.message : "FFprobe validation failed",
+    };
+  }
+}
 
 async function hasAudioStream(filePath: string): Promise<boolean> {
   try {
@@ -172,24 +264,16 @@ export async function editAndPolishVideo(
     throw new Error(`Video file not found: ${inputPath}`);
   }
 
-  const requestedTrim =
-    typeof options.trimStartSeconds === "number"
-      ? Math.max(0, options.trimStartSeconds)
-      : DEFAULT_TRIM_START_SECONDS;
-
   const [rawDuration, inputHasAudio] = await Promise.all([
     probeMediaDuration(inputPath),
     hasAudioStream(inputPath),
   ]);
 
-  const effectiveTrimStart =
-    requestedTrim > 0 && rawDuration > requestedTrim + 1.5 ? requestedTrim : 0;
-
-  if (requestedTrim > 0 && effectiveTrimStart === 0) {
-    console.log(
-      `[EditPipeline] Video duration (${rawDuration.toFixed(2)}s) <= ${(requestedTrim + 1.5).toFixed(1)}s; skipping ${requestedTrim}s trim to preserve content.`
-    );
-  }
+  const effectiveTrimStart = computeSmartTrimStart(
+    actions || [],
+    rawDuration,
+    options.trimStartSeconds
+  );
 
   const editedDuration = Math.max(0.5, rawDuration - effectiveTrimStart);
 
@@ -276,7 +360,7 @@ export async function editAndPolishVideo(
       "[vout]"
     );
     if (inputHasAudio) {
-      args.push("-map", "[aout]", "-c:a", "aac", "-b:a", "192k");
+      args.push("-map", "[aout]", "-c:a", "aac", "-b:a", "160k");
     }
     args.push(
       "-c:v",
@@ -284,7 +368,7 @@ export async function editAndPolishVideo(
       "-preset",
       "veryfast",
       "-crf",
-      "20",
+      "22",
       "-pix_fmt",
       "yuv420p",
       "-movflags",
@@ -312,7 +396,7 @@ export async function editAndPolishVideo(
       reject(err);
     });
 
-    proc.on("close", (code) => {
+    proc.on("close", async (code) => {
       try {
         fs.unlinkSync(scriptPath);
       } catch {
@@ -320,10 +404,15 @@ export async function editAndPolishVideo(
       }
 
       if (code === 0 && fs.existsSync(outputPath)) {
+        const check = await validateRenderedVideo(outputPath, inputHasAudio);
+        if (!check.valid) {
+          reject(new Error(`Rendered video validation failed: ${check.reason}`));
+          return;
+        }
         resolve({
           videoUrl: toClientVideoUrl(outputPath, outputFileName),
           trimOffsetSeconds: effectiveTrimStart,
-          editedDuration,
+          editedDuration: check.duration || editedDuration,
           adjustedActions,
         });
       } else {
@@ -399,7 +488,7 @@ export async function muxNarrationAudio(
       "-preset",
       "veryfast",
       "-crf",
-      "20",
+      "22",
       "-pix_fmt",
       "yuv420p",
       "-movflags",
@@ -407,7 +496,7 @@ export async function muxNarrationAudio(
       "-c:a",
       "aac",
       "-b:a",
-      "192k",
+      "160k",
       "-y",
       outputFileName,
     ];

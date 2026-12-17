@@ -294,6 +294,8 @@ export async function POST(req: NextRequest) {
       updateJob(activeJobId, {
         rawVideoUrl: narratedVideoUrl,
         actionsTaken: edited.adjustedActions,
+        featureCoverage: result.featureCoverage,
+        sceneResults: result.sceneResults,
         status: "completed",
         statusMessage: "Narrated video ready.",
         completedAt: Date.now(),
@@ -305,6 +307,8 @@ export async function POST(req: NextRequest) {
         videoUrl: narratedVideoUrl,
         actions: edited.adjustedActions,
         segments: syncedSegments,
+        featureCoverage: result.featureCoverage,
+        sceneResults: result.sceneResults,
       });
     }
 
@@ -473,6 +477,8 @@ export async function POST(req: NextRequest) {
         updateJob(activeJobId, {
           rawVideoUrl: finalVideoUrl,
           actionsTaken: edited.adjustedActions,
+          featureCoverage: result.featureCoverage,
+          sceneResults: result.sceneResults,
           generatedSpeechScript: syncedScriptText,
           status: "completed",
           statusMessage: "Completed (silent video + speech script generated).",
@@ -486,6 +492,8 @@ export async function POST(req: NextRequest) {
           actions: edited.adjustedActions,
           demoPlan: synchronizedPlan,
           generatedSpeechScript: syncedScriptText,
+          featureCoverage: result.featureCoverage,
+          sceneResults: result.sceneResults,
         });
       }
 
@@ -504,6 +512,8 @@ export async function POST(req: NextRequest) {
       updateJob(activeJobId, {
         rawVideoUrl: finalVideoUrl,
         actionsTaken: edited.adjustedActions,
+        featureCoverage: result.featureCoverage,
+        sceneResults: result.sceneResults,
         generatedSpeechScript: syncedScriptText,
         status: "completed",
         statusMessage: "Completed.",
@@ -517,6 +527,8 @@ export async function POST(req: NextRequest) {
         actions: edited.adjustedActions,
         demoPlan: synchronizedPlan,
         generatedSpeechScript: syncedScriptText,
+        featureCoverage: result.featureCoverage,
+        sceneResults: result.sceneResults,
       });
     }
 
@@ -572,6 +584,8 @@ export async function POST(req: NextRequest) {
       demoPlan,
       rawVideoUrl: edited.videoUrl,
       actionsTaken: edited.adjustedActions,
+      featureCoverage: result.featureCoverage,
+      sceneResults: result.sceneResults,
       status: "completed",
       statusMessage: "Video ready.",
       completedAt: Date.now(),
@@ -583,6 +597,8 @@ export async function POST(req: NextRequest) {
       videoUrl: edited.videoUrl,
       actions: edited.adjustedActions,
       demoPlan,
+      featureCoverage: result.featureCoverage,
+      sceneResults: result.sceneResults,
     });
   } catch (error: unknown) {
     const message =

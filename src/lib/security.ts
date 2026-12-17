@@ -31,7 +31,10 @@ const VALID_ACTIONS = new Set<BrowserActionType>([
 
 const MAX_ACTIONS_PER_PLAN = 35;
 const MAX_WAIT_MS = 10000;
-const MAX_CONCURRENT_BROWSERS = 3;
+const MAX_CONCURRENT_BROWSERS = Math.max(
+  1,
+  parseInt(process.env.MAX_CONCURRENT_BROWSERS || "1", 10) || 1
+);
 
 const rateLimitStore = new Map<string, { count: number; resetAt: number }>();
 
@@ -165,6 +168,8 @@ export async function validateBrowserActions(
               : undefined;
 
     const clean: BrowserAction = {
+      id: typeof raw.id === "string" ? raw.id.slice(0, 120) : undefined,
+      sceneId: typeof raw.sceneId === "string" ? raw.sceneId.slice(0, 120) : undefined,
       action: actionType,
       selector: typeof raw.selector === "string" ? raw.selector.trim().slice(0, 500) : undefined,
       value: rawValue !== undefined ? rawValue.slice(0, 2000) : undefined,
@@ -181,6 +186,7 @@ export async function validateBrowserActions(
         raw.targetStartTime >= 0
           ? Math.min(raw.targetStartTime, 600)
           : undefined,
+      required: typeof raw.required === "boolean" ? raw.required : undefined,
     };
 
     if ((actionType === "click" || actionType === "hover") && !clean.selector) {

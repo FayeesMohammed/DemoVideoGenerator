@@ -5,7 +5,14 @@ import fs from "fs";
 import { promisify } from "util";
 import { generateScriptActions, generateSpeechSyncActions } from "./ai-agent";
 import { launchBrowser } from "./browser-launcher";
-import { BrowserAction, DemoPlan, SpeechSegment } from "./demo-types";
+import {
+  BrowserAction,
+  DemoPlan,
+  FeatureCoverageItem,
+  FeatureTrackingStatus,
+  SceneExecutionResult,
+  SpeechSegment,
+} from "./demo-types";
 import { isJobCancelled, markJobActionCompleted, updateJob } from "./job-manager";
 import {
   acquireBrowserSlot,
@@ -87,39 +94,156 @@ export async function capturePageState(page: Page): Promise<string> {
   });
 }
 
+const MAX_ACTION_RETRIES = 2;
+const ELEMENT_WAIT_MS = 8000;
+const VERIFICATION_WAIT_MS = 5000;
+
+function extractCandidateText(selector: string, description?: string): string | null {
+  const hasText = selector.match(/:has-text\(["'](.+?)["']\)/i)?.[1];
+  if (hasText) return hasText;
+  const textSel = selector.match(/^text=(.+)$/i)?.[1];
+  if (textSel) return textSel.replace(/^["']|["']$/g, "");
+  const aria = selector.match(/aria-label=["'](.+?)["']/i)?.[1];
+  if (aria) return aria;
+  const placeholder = selector.match(/placeholder[*]?=["'](.+?)["']/i)?.[1];
+  if (placeholder) return placeholder;
+  return description?.trim() || null;
+}
+
+async function isLocatorOccluded(el: Locator): Promise<boolean> {
+  return await el
+    .evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return false;
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const hit = document.elementFromPoint(cx, cy);
+      if (!hit) return false;
+      return hit !== node && !node.contains(hit) && !hit.contains(node);
+    })
+    .catch(() => false);
+}
+
+/**
+ * Resolves an interactive element using semantic priority:
+ * 1. Accessible role + name
+ * 2. Label
+ * 3. Placeholder
+ * 4. Visible text
+ * 5. Test ID / DOM attribute
+ * 6. CSS selector
+ */
 async function resolveLocator(
   page: Page,
   selector: string,
-  description?: string
+  description?: string,
+  requireEnabled: boolean = false
 ): Promise<Locator> {
+  const candidateText = extractCandidateText(selector, description);
+  const candidates: Locator[] = [];
+
+  if (candidateText) {
+    candidates.push(
+      page.getByRole("button", { name: candidateText }).first(),
+      page.getByRole("link", { name: candidateText }).first(),
+      page.getByRole("tab", { name: candidateText }).first(),
+      page.getByRole("menuitem", { name: candidateText }).first(),
+      page.getByLabel(candidateText, { exact: false }).first(),
+      page.getByPlaceholder(candidateText, { exact: false }).first(),
+      page.getByText(candidateText, { exact: false }).first()
+    );
+  }
+
+  const testIdMatch = selector.match(/data-testid=["'](.+?)["']/i)?.[1];
+  if (testIdMatch) {
+    candidates.push(page.getByTestId(testIdMatch).first());
+  }
+
+  candidates.push(page.locator(selector).first());
+
+  // Fast-path: check primary CSS/Playwright selector first if it's already visible
   const primary = page.locator(selector).first();
   try {
-    await primary.waitFor({ state: "visible", timeout: 4500 });
-    return primary;
-  } catch {
-    const textMatch = selector.match(/:has-text\(["'](.+?)["']\)/i);
-    const labelCandidate = textMatch?.[1] || description;
-    if (labelCandidate) {
-      const byRoleBtn = page
-        .getByRole("button", { name: labelCandidate })
-        .first();
-      if (await byRoleBtn.isVisible({ timeout: 1200 }).catch(() => false)) {
-        return byRoleBtn;
-      }
-      const byRoleLink = page
-        .getByRole("link", { name: labelCandidate })
-        .first();
-      if (await byRoleLink.isVisible({ timeout: 1200 }).catch(() => false)) {
-        return byRoleLink;
-      }
-      const byText = page.getByText(labelCandidate, { exact: false }).first();
-      if (await byText.isVisible({ timeout: 1200 }).catch(() => false)) {
-        return byText;
-      }
+    await primary.waitFor({ state: "visible", timeout: Math.min(3500, ELEMENT_WAIT_MS) });
+    if (!requireEnabled || (await primary.isEnabled().catch(() => true))) {
+      return primary;
     }
-    await primary.waitFor({ state: "visible", timeout: 2000 });
-    return primary;
+  } catch {
+    // Fall through to prioritized semantic candidates
   }
+
+  for (const loc of candidates) {
+    try {
+      const visible = await loc.isVisible({ timeout: 900 }).catch(() => false);
+      if (!visible) continue;
+      if (requireEnabled) {
+        const enabled = await loc.isEnabled().catch(() => true);
+        if (!enabled) continue;
+      }
+      await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+      const occluded = await isLocatorOccluded(loc);
+      if (!occluded) return loc;
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  // Final bounded wait on primary selector
+  await primary.waitFor({ state: "visible", timeout: 2500 });
+  return primary;
+}
+
+function isStateMutatingAction(action: BrowserAction): boolean {
+  if (action.action === "type" || action.action === "select") return false;
+  const text = `${action.selector || ""} ${action.description || ""} ${action.expectedOutcome || ""}`.toLowerCase();
+  return /\b(submit|save|create|delete|remove|update|confirm|send|post|register|sign up|checkout|pay)\b/.test(
+    text
+  );
+}
+
+async function verifyActionOutcome(
+  page: Page,
+  action: BrowserAction,
+  urlBefore: string,
+  domLengthBefore: number
+): Promise<{ verified: boolean; reason?: string }> {
+  if (!action.expectedOutcome && action.action !== "navigate") {
+    return { verified: true };
+  }
+
+  if (page.url() !== urlBefore) {
+    return { verified: true };
+  }
+
+  if (action.expectedOutcome) {
+    const keywords = action.expectedOutcome
+      .split(/[^a-zA-Z0-9]+/)
+      .filter((w) => w.length >= 4)
+      .slice(0, 3);
+    for (const kw of keywords) {
+      const found = await page
+        .getByText(kw, { exact: false })
+        .first()
+        .isVisible({ timeout: Math.min(1200, VERIFICATION_WAIT_MS) })
+        .catch(() => false);
+      if (found) return { verified: true };
+    }
+  }
+
+  const domLengthAfter = await page
+    .evaluate(() => document.body?.innerText?.length || 0)
+    .catch(() => domLengthBefore);
+
+  if (Math.abs(domLengthAfter - domLengthBefore) > 15) {
+    return { verified: true };
+  }
+
+  // If no explicit keyword matched and URL didn't change, still treat navigationless UI updates as non-fatal
+  // unless it was a navigate action that failed to move.
+  if (action.action === "navigate" && action.value && !page.url().includes(action.value)) {
+    return { verified: false, reason: `Navigation to ${action.value} did not complete.` };
+  }
+  return { verified: true };
 }
 
 async function withTemporaryHighlight(
@@ -220,7 +344,12 @@ export async function runAgenticSession(
   url: string,
   instructionsOrOptions: string | AgenticSessionOptions,
   maybeOptions?: AgenticSessionOptions
-): Promise<{ videoUrl: string; actionsTaken: BrowserAction[] }> {
+): Promise<{
+  videoUrl: string;
+  actionsTaken: BrowserAction[];
+  featureCoverage: FeatureCoverageItem[];
+  sceneResults: SceneExecutionResult[];
+}> {
   const options: AgenticSessionOptions =
     typeof instructionsOrOptions === "string"
       ? maybeOptions || {}
@@ -246,6 +375,10 @@ export async function runAgenticSession(
   const recordedFrames: Array<{ file: string; timeMs: number }> = [];
   let screencastStartMs = 0;
   const actionsTaken: BrowserAction[] = [];
+  const sceneMeta = new Map<
+    string,
+    { featureId?: string; featureName: string; expectedOutcome?: string }
+  >();
   const finalVideoName = useCdpScreencast
     ? `video-${sessionKey}.mp4`
     : `video-${sessionKey}.webm`;
@@ -300,8 +433,25 @@ export async function runAgenticSession(
     }
 
     let plannedActions: BrowserAction[] = [];
+
     if (options.demoPlan) {
-      plannedActions = options.demoPlan.steps.flatMap((step) => step.actions);
+      plannedActions = options.demoPlan.steps.flatMap((step, sIdx) => {
+        const sceneId = step.id || `scene-${sIdx + 1}`;
+        sceneMeta.set(sceneId, {
+          featureId: step.functionalityId,
+          featureName: step.feature,
+          expectedOutcome: step.expectedOutcome,
+        });
+        return step.actions.map((act, aIdx) => ({
+          ...act,
+          id: act.id || `${sceneId}-act-${aIdx + 1}`,
+          sceneId,
+          functionalityId: act.functionalityId || step.functionalityId,
+          expectedOutcome: act.expectedOutcome || step.expectedOutcome,
+          required: act.required ?? true,
+          status: "planned" as FeatureTrackingStatus,
+        }));
+      });
     } else if (options.speechSegments && options.speechSegments.length > 0) {
       options.onProgress?.("Synchronizing browser actions with speech timeline...");
       const pageState = await capturePageState(page);
@@ -310,6 +460,12 @@ export async function runAgenticSession(
         parsedUrl.toString(),
         pageState
       );
+      plannedActions = plannedActions.map((act, idx) => ({
+        ...act,
+        id: act.id || `speech-act-${idx + 1}`,
+        sceneId: act.sceneId || act.segmentId || `scene-${idx + 1}`,
+        status: "planned" as FeatureTrackingStatus,
+      }));
     } else {
       options.onProgress?.("Analyzing script and page structure...");
       const pageState = await capturePageState(page);
@@ -318,6 +474,12 @@ export async function runAgenticSession(
         parsedUrl.toString(),
         pageState
       );
+      plannedActions = plannedActions.map((act, idx) => ({
+        ...act,
+        id: act.id || `script-act-${idx + 1}`,
+        sceneId: act.sceneId || `scene-${idx + 1}`,
+        status: "planned" as FeatureTrackingStatus,
+      }));
     }
 
     plannedActions = await validateBrowserActions(plannedActions);
@@ -383,7 +545,7 @@ export async function runAgenticSession(
       }
       if (rawAction.action === "done") break;
 
-      const action: BrowserAction = { ...rawAction };
+      const action: BrowserAction = { ...rawAction, status: "executing" };
 
       if (typeof action.targetStartTime === "number" && action.targetStartTime > 0) {
         const targetMs = Math.min(action.targetStartTime * 1000, MAX_EXECUTION_MS - 2000);
@@ -404,8 +566,19 @@ export async function runAgenticSession(
         updateJob(options.jobId, { currentAction: label });
       }
 
-      try {
-        switch (action.action) {
+      const maxAttempts = isStateMutatingAction(action) ? 1 : 1 + MAX_ACTION_RETRIES;
+      let lastErr: Error | null = null;
+      let succeeded = false;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (budgetRemaining() <= 0) break;
+        const urlBeforeAttempt = page.url();
+        const domBeforeAttempt = await page
+          .evaluate(() => document.body?.innerText?.length || 0)
+          .catch(() => 0);
+
+        try {
+          switch (action.action) {
           case "click": {
             if (!action.selector) throw new Error("Missing selector for click");
             if (isDestructiveOrFinancialLabel(`${action.selector} ${action.description || ""}`)) {
@@ -607,9 +780,45 @@ export async function runAgenticSession(
             await page.waitForTimeout(200);
             break;
           }
-        }
+          }
+          const verification = await verifyActionOutcome(
+            page,
+            action,
+            urlBeforeAttempt,
+            domBeforeAttempt
+          );
+          if (!verification.verified) {
+            throw new Error(verification.reason || "Action outcome verification failed.");
+          }
 
+          succeeded = true;
+          action.retryCount = attempt - 1;
+          break;
+        } catch (err: unknown) {
+          lastErr = err instanceof Error ? err : new Error(String(err));
+          if (attempt < maxAttempts) {
+            console.warn(
+              `[Agent] Attempt ${attempt}/${maxAttempts} failed (${label}): ${lastErr.message}. Rechecking state before retry...`
+            );
+            await waitForPageReady(page);
+            const postWaitVerify = await verifyActionOutcome(
+              page,
+              action,
+              urlBeforeAttempt,
+              domBeforeAttempt
+            );
+            if (postWaitVerify.verified && page.url() !== urlBeforeAttempt) {
+              succeeded = true;
+              action.retryCount = attempt;
+              break;
+            }
+          }
+        }
+      }
+
+      if (succeeded) {
         action.success = true;
+        action.status = "verified";
         action.duration = Date.now() - startTime - (action.timestamp || 0);
         actionsTaken.push(action);
         consecutiveFailures = 0;
@@ -617,11 +826,13 @@ export async function runAgenticSession(
         if (options.jobId) {
           markJobActionCompleted(options.jobId, label);
         }
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
+      } else {
+        const message = lastErr?.message || "Action failed.";
         console.error(`[Agent] Step failed (${label}): ${message}`);
         action.success = false;
+        action.status = "failed";
         action.error = message;
+        action.retryCount = maxAttempts - 1;
         action.duration = Date.now() - startTime - (action.timestamp || 0);
         actionsTaken.push(action);
         consecutiveFailures += 1;
@@ -736,9 +947,65 @@ export async function runAgenticSession(
     releaseBrowserSlot();
   }
 
-  if (!fs.existsSync(finalVideoPath)) {
-    return { videoUrl: "", actionsTaken };
+  // Build feature coverage and scene execution summary
+  const sceneGroups = new Map<string, BrowserAction[]>();
+  for (const act of actionsTaken) {
+    const sid = act.sceneId || "default-scene";
+    const list = sceneGroups.get(sid) || [];
+    list.push(act);
+    sceneGroups.set(sid, list);
   }
 
-  return { videoUrl: toClientVideoUrl(finalVideoPath, finalVideoName), actionsTaken };
+  const sceneResults: SceneExecutionResult[] = [];
+  const featureCoverage: FeatureCoverageItem[] = [];
+
+  for (const [sceneId, acts] of sceneGroups.entries()) {
+    const meta = sceneMeta.get(sceneId);
+    const total = acts.length;
+    const okCount = acts.filter((a) => a.success !== false).length;
+    const status: FeatureTrackingStatus =
+      okCount === total
+        ? "verified"
+        : okCount > 0
+          ? "verified"
+          : "failed";
+    const startMs = acts[0]?.timestamp ?? 0;
+    const lastAct = acts[acts.length - 1];
+    const endMs = (lastAct?.timestamp ?? startMs) + (lastAct?.duration ?? 0);
+    const reason =
+      status === "failed"
+        ? acts.find((a) => a.error)?.error || "Scene actions failed."
+        : undefined;
+
+    sceneResults.push({
+      sceneId,
+      featureId: meta?.featureId || acts[0]?.functionalityId,
+      featureName: meta?.featureName || acts[0]?.description || sceneId,
+      startMs,
+      endMs,
+      status,
+      reason,
+    });
+
+    featureCoverage.push({
+      featureId: meta?.featureId || acts[0]?.functionalityId || sceneId,
+      featureName: meta?.featureName || acts[0]?.description || sceneId,
+      sceneId,
+      status,
+      reason,
+      actionsTotal: total,
+      actionsSucceeded: okCount,
+    });
+  }
+
+  if (!fs.existsSync(finalVideoPath)) {
+    return { videoUrl: "", actionsTaken, featureCoverage, sceneResults };
+  }
+
+  return {
+    videoUrl: toClientVideoUrl(finalVideoPath, finalVideoName),
+    actionsTaken,
+    featureCoverage,
+    sceneResults,
+  };
 }

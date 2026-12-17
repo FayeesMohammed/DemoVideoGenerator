@@ -7,7 +7,7 @@ export type { BrowserAction };
 const MODELS_TO_TRY = [
   "gemini-3.5-flash-lite",
   "gemini-flash-latest",
-  "gemini-2.5-flash-lite",
+  "gemini-3.5-flash",
 ];
 
 const PER_MODEL_TIMEOUT_MS = 45_000;
@@ -55,7 +55,11 @@ export async function callGeminiJson<T>(prompt: string): Promise<T> {
       return JSON.parse(jsonMatch[0]) as T;
     } catch (error: unknown) {
       const err = error instanceof Error ? error : new Error(String(error));
-      lastError = err;
+      const isModelNotFound =
+        err.message.includes("404") || err.message.includes("is no longer available");
+      if (!lastError || !isModelNotFound) {
+        lastError = err;
+      }
 
       if (
         err.message.includes("ACCESS_TOKEN_TYPE_UNSUPPORTED") ||

@@ -21,7 +21,16 @@ export type BrowserActionType =
   | "extract"
   | "done";
 
+export type FeatureTrackingStatus =
+  | "planned"
+  | "executing"
+  | "verified"
+  | "failed"
+  | "skipped";
+
 export interface BrowserAction {
+  id?: string;
+  sceneId?: string;
   action: BrowserActionType;
   selector?: string;
   value?: string;
@@ -34,8 +43,31 @@ export interface BrowserAction {
   functionalityId?: string;
   segmentId?: string;
   targetStartTime?: number; // seconds from start of demo
+  required?: boolean;
+  status?: FeatureTrackingStatus;
+  retryCount?: number;
   success?: boolean;
   error?: string;
+}
+
+export interface FeatureCoverageItem {
+  featureId: string;
+  featureName: string;
+  sceneId?: string;
+  status: FeatureTrackingStatus;
+  reason?: string;
+  actionsTotal: number;
+  actionsSucceeded: number;
+}
+
+export interface SceneExecutionResult {
+  sceneId: string;
+  featureId?: string;
+  featureName: string;
+  startMs: number;
+  endMs: number;
+  status: FeatureTrackingStatus;
+  reason?: string;
 }
 
 export interface Functionality {
@@ -115,6 +147,8 @@ export interface DemoJob {
   demoPlan?: DemoPlan;
   generatedSpeechScript?: string;
   actionsTaken?: BrowserAction[];
+  featureCoverage?: FeatureCoverageItem[];
+  sceneResults?: SceneExecutionResult[];
   rawVideoUrl?: string;
   refinedVideoUrl?: string;
   confirmedDecision?: "continue" | "stop";
