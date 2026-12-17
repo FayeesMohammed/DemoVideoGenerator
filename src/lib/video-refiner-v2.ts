@@ -3,7 +3,7 @@ import fs from "fs";
 import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import { BrowserAction } from "./demo-types";
-import { getVideoDir, resolveJobVideoPath, toClientVideoUrl } from "./security";
+import { getVideoDir, isReadOnlyServerless, resolveJobVideoPath, toClientVideoUrl } from "./security";
 
 const execFileAsync = promisify(execFile);
 
@@ -366,7 +366,7 @@ export async function editAndPolishVideo(
       "-c:v",
       "libx264",
       "-preset",
-      "veryfast",
+      isReadOnlyServerless() ? "ultrafast" : "veryfast",
       "-crf",
       "22",
       "-pix_fmt",

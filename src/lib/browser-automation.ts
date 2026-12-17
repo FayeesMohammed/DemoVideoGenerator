@@ -94,9 +94,9 @@ export async function capturePageState(page: Page): Promise<string> {
   });
 }
 
-const MAX_ACTION_RETRIES = 2;
-const ELEMENT_WAIT_MS = 8000;
-const VERIFICATION_WAIT_MS = 5000;
+const MAX_ACTION_RETRIES = isReadOnlyServerless() ? 1 : 2;
+const ELEMENT_WAIT_MS = isReadOnlyServerless() ? 4000 : 8000;
+const VERIFICATION_WAIT_MS = isReadOnlyServerless() ? 2500 : 5000;
 
 function extractCandidateText(selector: string, description?: string): string | null {
   const hasText = selector.match(/:has-text\(["'](.+?)["']\)/i)?.[1];
@@ -172,9 +172,10 @@ async function resolveLocator(
     // Fall through to prioritized semantic candidates
   }
 
+  const candidateTimeout = isReadOnlyServerless() ? 400 : 900;
   for (const loc of candidates) {
     try {
-      const visible = await loc.isVisible({ timeout: 900 }).catch(() => false);
+      const visible = await loc.isVisible({ timeout: candidateTimeout }).catch(() => false);
       if (!visible) continue;
       if (requireEnabled) {
         const enabled = await loc.isEnabled().catch(() => true);
@@ -531,7 +532,7 @@ export async function runAgenticSession(
     const startTime = Date.now();
     const budgetRemaining = () =>
       useCdpScreencast
-        ? Math.max(0, 120_000 - (Date.now() - sessionStartMs))
+        ? Math.max(0, 38_000 - (Date.now() - sessionStartMs))
         : MAX_EXECUTION_MS - (Date.now() - startTime);
     let consecutiveFailures = 0;
 
