@@ -3,6 +3,11 @@ import { verifyFunctionalities } from "@/lib/functionality-verifier";
 import { createJob, createJobStateToken, setJobStatus, updateJob } from "@/lib/job-manager";
 import { analyzeFunctionalityReport } from "@/lib/report-analyzer";
 import { checkRateLimit, validatePublicUrl } from "@/lib/security";
+import {
+  isPythonBackendEnabled,
+  pollPythonJob,
+  proxyJson,
+} from "@/lib/python-backend-client";
 
 export const maxDuration = 300;
 
@@ -33,6 +38,44 @@ export async function POST(req: NextRequest) {
     }
 
     const parsedUrl = await validatePublicUrl(url);
+
+    if (isPythonBackendEnabled()) {
+      const queued = await proxyJson<{ job_id: string }>("/api/report-jobs", {
+        method: "POST",
+        body: JSON.stringify({
+          url: parsedUrl.toString(),
+          report_content: reportContent,
+        }),
+      });
+      const result = await pollPythonJob(queued.job_id);
+      const analysis = (result.report_analysis || {}) as {
+        summary?: string;
+        technologies?: string[];
+        functionalities?: unknown[];
+      };
+      const verifications = (result.verification_results || []) as Array<{ status?: string }>;
+      const presentCount = verifications.filter((v) => v.status === "present").length;
+      const missing = result.missing_functionalities || [];
+      const unverified = result.unverified_functionalities || [];
+      return NextResponse.json({
+        success: true,
+        jobId: queued.job_id,
+        analysis: {
+          totalFunctionalities: verifications.length,
+          present: presentCount,
+          missing: missing.length,
+          unverified: unverified.length,
+          summary: analysis.summary || "",
+          technologies: analysis.technologies || [],
+        },
+        functionalities: analysis.functionalities || [],
+        verificationResults: verifications,
+        missingFunctionalities: missing,
+        unverifiedFunctionalities: unverified,
+        requiresConfirmation: Boolean(result.requires_confirmation),
+      });
+    }
+
     const job = createJob(parsedUrl.toString(), "report");
     jobId = job.jobId;
 

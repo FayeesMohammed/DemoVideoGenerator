@@ -42,6 +42,11 @@ import {
   editAndPolishVideo,
   muxNarrationAudio,
 } from "@/lib/video-refiner-v2";
+import {
+  isPythonBackendEnabled,
+  pollPythonJob,
+  proxyJson,
+} from "@/lib/python-backend-client";
 
 export const maxDuration = 300;
 
@@ -201,6 +206,68 @@ export async function POST(req: NextRequest) {
 
     const resolvedMode: DemoMode = mode || "script";
     const scriptText = (content ?? instructions ?? "").trim();
+
+    if (isPythonBackendEnabled()) {
+      if (resolvedMode === "report" && !providedJobId) {
+        return NextResponse.json(
+          {
+            error:
+              "Report mode requires completing /api/analyze-report (and /api/confirm-demonstration if missing functionalities exist) first.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const targetUrl = url
+        ? (await validatePublicUrl(url)).toString()
+        : "";
+      if (!targetUrl && resolvedMode !== "report") {
+        return NextResponse.json(
+          { error: "Website URL is required." },
+          { status: 400 }
+        );
+      }
+
+      const validSpeechSegments =
+        resolvedMode === "speech"
+          ? Array.isArray(segments) && segments.length > 0
+            ? validateSpeechSegments(segments)
+            : rawScript?.trim()
+              ? parseSpeechScript(rawScript)
+              : []
+          : undefined;
+
+      const queued = await proxyJson<{ job_id: string }>("/api/video-jobs", {
+        method: "POST",
+        body: JSON.stringify({
+          url: targetUrl,
+          mode: resolvedMode,
+          instructions: scriptText || undefined,
+          content: scriptText || undefined,
+          segments: validSpeechSegments,
+          raw_script: rawScript,
+          voice: voice || "en-US-GuyNeural",
+          speaking_speed: Number(speakingSpeed) || 1.0,
+          tts_provider: ttsProvider === "elevenlabs" ? "elevenlabs" : "edge",
+          elevenlabs_voice_id: elevenlabsVoiceId,
+          include_audio: includeAudio,
+          report_job_id: resolvedMode === "report" ? providedJobId : undefined,
+        }),
+      });
+      activeJobId = queued.job_id;
+      const result = await pollPythonJob(queued.job_id);
+      return NextResponse.json({
+        success: true,
+        jobId: queued.job_id,
+        videoUrl: result.final_video_url,
+        actions: result.actions || [],
+        demoPlan: result.demo_plan,
+        generatedSpeechScript: result.generated_speech_script,
+        segments: result.segments || [],
+        featureCoverage: result.feature_coverage || [],
+        sceneResults: result.scene_results || [],
+      });
+    }
 
     if (resolvedMode === "speech") {
       if (!url) {

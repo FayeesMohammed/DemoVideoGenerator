@@ -8,6 +8,7 @@ import {
   setJobStatus,
   updateJob,
 } from "@/lib/job-manager";
+import { isPythonBackendEnabled, proxyJson } from "@/lib/python-backend-client";
 
 export const maxDuration = 300;
 
@@ -25,6 +26,36 @@ export async function POST(req: NextRequest) {
         { error: "Valid jobId and decision ('continue' or 'stop') are required." },
         { status: 400 }
       );
+    }
+
+    if (isPythonBackendEnabled()) {
+      const pyRes = await proxyJson<{
+        success: boolean;
+        decision: string;
+        status?: string;
+        demo_plan?: unknown;
+      }>(`/api/video-jobs/${encodeURIComponent(jobId)}/confirm`, {
+        method: "POST",
+        body: JSON.stringify({ decision }),
+      });
+
+      if (decision === "stop") {
+        return NextResponse.json({
+          success: true,
+          jobId,
+          decision: "stop",
+          status: "cancelled",
+          message: "Video generation cancelled. No recording was started.",
+        });
+      }
+
+      return NextResponse.json({
+        success: true,
+        jobId,
+        decision: "continue",
+        status: "executing_actions",
+        demoPlan: pyRes.demo_plan,
+      });
     }
 
     const job = getJob(jobId) ?? restoreJobFromToken(jobStateToken);

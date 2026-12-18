@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cancelJob, getJob, subscribeToJob } from "@/lib/job-manager";
+import {
+  isPythonBackendEnabled,
+  proxyJson,
+  type PythonJobStatus,
+} from "@/lib/python-backend-client";
 
 export const dynamic = "force-dynamic";
 
@@ -7,6 +12,55 @@ export async function GET(req: NextRequest) {
   const jobId = req.nextUrl.searchParams.get("jobId");
   if (!jobId) {
     return NextResponse.json({ error: "jobId is required" }, { status: 400 });
+  }
+
+  if (isPythonBackendEnabled()) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        let closed = false;
+        req.signal.addEventListener("abort", () => {
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // Closed
+          }
+        });
+        while (!closed) {
+          try {
+            const st = await proxyJson<PythonJobStatus>(
+              `/api/jobs/${encodeURIComponent(jobId)}`
+            );
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  jobId,
+                  status: st.status,
+                  statusMessage: st.message,
+                  currentAction: st.current_action || undefined,
+                  completedActions: st.completed_actions || [],
+                })}\n\n`
+              )
+            );
+            if (["completed", "failed", "cancelled"].includes(st.status)) {
+              controller.close();
+              break;
+            }
+          } catch {
+            // Wait and retry until aborted
+          }
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      },
+    });
   }
 
   const initialJob = getJob(jobId) ?? {
@@ -94,6 +148,14 @@ export async function POST(req: NextRequest) {
         { error: "jobId and action='cancel' are required." },
         { status: 400 }
       );
+    }
+
+    if (isPythonBackendEnabled()) {
+      const pyRes = await proxyJson<{ status: string }>(
+        `/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+        { method: "POST" }
+      );
+      return NextResponse.json({ success: true, jobId, status: pyRes.status });
     }
 
     const cancelled = cancelJob(jobId, "Cancelled by user.");

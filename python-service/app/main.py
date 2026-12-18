@@ -1,45 +1,38 @@
-import asyncio
-import hmac
 import os
+from contextlib import asynccontextmanager
 from typing import Optional
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
+from .api.health import router as health_router
+from .api.jobs import router as video_jobs_router, verify_service_secret
+from .config import settings
 from .job_manager import MediaJob, job_manager
 from .models import JobResultResponse, JobStage, JobStatusResponse
 from .pipeline import process_narration_job
 from .script_parser import parse_script_text
+from .services.redis_store import redis_store
+from .workers.video_worker import start_embedded_worker_if_needed
 
-MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(200 * 1024 * 1024)))
+MAX_UPLOAD_BYTES = settings.MAX_UPLOAD_BYTES
 ALLOWED_VIDEO_EXTS = {".webm", ".mp4", ".mov", ".mkv"}
 
-app = FastAPI(title="AutoDemo.ai Remote Python Media Service", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    start_embedded_worker_if_needed()
+    yield
 
 
-def verify_service_secret(
-    authorization: Optional[str] = Header(default=None),
-    x_service_secret: Optional[str] = Header(default=None),
-) -> None:
-    configured = os.environ.get("PYTHON_MEDIA_SERVICE_SECRET", "").strip()
-    if not configured:
-        return
-
-    token = x_service_secret or ""
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
-
-    if not hmac.compare_digest(token, configured):
-        raise HTTPException(status_code=401, detail="Unauthorized service request.")
-
-
-@app.get("/health")
-async def health():
-    return {
-        "status": "ok",
-        "active_jobs": job_manager.active_count(),
-    }
+app = FastAPI(
+    title="AutoDemo.ai Remote Python Backend",
+    version="2.0.0",
+    lifespan=lifespan,
+)
+app.include_router(health_router)
+app.include_router(video_jobs_router)
 
 
 async def _run_job_background(
@@ -98,7 +91,6 @@ async def create_media_job(
     if not script_text or not script_text.strip():
         raise HTTPException(status_code=400, detail="script_text cannot be empty.")
 
-    # Validate script early so invalid timestamps fail fast
     try:
         parse_script_text(script_text)
     except ValueError as exc:
@@ -140,7 +132,8 @@ async def create_media_job(
             if resp.status_code != 200:
                 job_manager.cleanup_job(job.job_id)
                 raise HTTPException(
-                    status_code=400, detail=f"Failed to download remote video ({resp.status_code})."
+                    status_code=400,
+                    detail=f"Failed to download remote video ({resp.status_code}).",
                 )
             with open(local_video_path, "wb") as out_f:
                 out_f.write(resp.content)
@@ -170,6 +163,22 @@ async def create_media_job(
     dependencies=[Depends(verify_service_secret)],
 )
 async def get_job_status(job_id: str):
+    # Check Redis-backed video/report jobs first, then in-memory narration jobs
+    rjob = redis_store.get_job(job_id)
+    if rjob:
+        return JobStatusResponse(
+            job_id=job_id,
+            status=rjob.get("status", "queued"),
+            stage=rjob.get("stage", "queued"),
+            progress=float(rjob.get("progress", 0.0)),
+            message=rjob.get("message", ""),
+            current_action=rjob.get("current_action"),
+            completed_actions=rjob.get("completed_actions") or [],
+            segments=rjob.get("segments") or [],
+            final_video_url=rjob.get("final_video_url"),
+            error=rjob.get("error"),
+        )
+
     job = job_manager.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
@@ -201,6 +210,30 @@ async def get_job_status(job_id: str):
     dependencies=[Depends(verify_service_secret)],
 )
 async def get_job_result(job_id: str):
+    rjob = redis_store.get_job(job_id)
+    if rjob:
+        if rjob.get("status") != "completed":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Job is not completed (current status: {rjob.get('status')}).",
+            )
+        return JobResultResponse(
+            job_id=job_id,
+            success=True,
+            final_video_url=rjob.get("final_video_url"),
+            segments=rjob.get("segments") or [],
+            actions=rjob.get("actions") or [],
+            demo_plan=rjob.get("demo_plan"),
+            generated_speech_script=rjob.get("generated_speech_script"),
+            feature_coverage=rjob.get("feature_coverage") or [],
+            scene_results=rjob.get("scene_results") or [],
+            report_analysis=rjob.get("report_analysis"),
+            verification_results=rjob.get("verification_results") or [],
+            missing_functionalities=rjob.get("missing_functionalities") or [],
+            unverified_functionalities=rjob.get("unverified_functionalities") or [],
+            requires_confirmation=bool(rjob.get("requires_confirmation")),
+        )
+
     job = job_manager.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
@@ -233,6 +266,17 @@ async def get_job_result(job_id: str):
     dependencies=[Depends(verify_service_secret)],
 )
 async def cancel_media_job(job_id: str):
+    rjob = redis_store.get_job(job_id)
+    if rjob:
+        redis_store.update_job(
+            job_id,
+            cancelled=True,
+            status="cancelled",
+            stage="cancelled",
+            message="Job cancelled by user.",
+        )
+        return {"success": True, "job_id": job_id, "status": "cancelled"}
+
     job = job_manager.cancel_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
@@ -245,17 +289,16 @@ async def cancel_media_job(job_id: str):
 )
 async def download_job_media(job_id: str, kind: str, filename: str):
     job = job_manager.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found.")
+    if job:
+        dir_map = {"speech": job.speech_dir, "audio": job.audio_dir, "output": job.output_dir}
+        base_dir = dir_map.get(kind)
+    else:
+        base_dir = os.path.abspath(os.path.join(settings.MEDIA_JOBS_DIR, job_id, kind))
+        if kind not in ("speech", "audio", "output") or not os.path.exists(base_dir):
+            base_dir = None
 
-    dir_map = {
-        "speech": job.speech_dir,
-        "audio": job.audio_dir,
-        "output": job.output_dir,
-    }
-    base_dir = dir_map.get(kind)
     if not base_dir:
-        raise HTTPException(status_code=400, detail="Invalid media kind.")
+        raise HTTPException(status_code=404, detail="Job or media folder not found.")
 
     safe_name = os.path.basename(filename)
     if safe_name != filename or ".." in safe_name:
